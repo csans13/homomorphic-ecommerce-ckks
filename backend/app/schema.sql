@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS balances (
     user_id TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
     balance_ct BLOB NOT NULL,
     version INTEGER NOT NULL DEFAULT 0,
-    updated_tx_id TEXT,
+    updated_transaction_id TEXT,
     updated_at TEXT NOT NULL DEFAULT (strftime('%FT%R:%fZ', 'now'))
 );
 
@@ -51,11 +51,11 @@ CREATE TABLE IF NOT EXISTS discounts (
 );
 
 CREATE TABLE IF NOT EXISTS transactions (
-    tx_id TEXT PRIMARY KEY,
+    transaction_id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
     user_seq INTEGER NOT NULL,
-    meta_ct BLOB NOT NULL,
-    total_ct BLOB NOT NULL,
+    metadata_ct BLOB NOT NULL,
+    total_bill_ct BLOB NOT NULL,
     balance_after_ct BLOB,
     created_at TEXT NOT NULL DEFAULT (strftime('%FT%R:%fZ', 'now')),
     UNIQUE (user_id, user_seq)
