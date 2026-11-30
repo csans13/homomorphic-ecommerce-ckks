@@ -29,8 +29,6 @@ CREATE TABLE IF NOT EXISTS user_crypto (
 CREATE TABLE IF NOT EXISTS balances (
     user_id TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
     balance_ct BLOB NOT NULL,
-    ct_level INTEGER,
-    ct_scale REAL,
     version INTEGER NOT NULL DEFAULT 0,
     updated_tx_id TEXT,
     updated_at TEXT NOT NULL DEFAULT (strftime('%FT%R:%fZ', 'now'))
@@ -59,10 +57,6 @@ CREATE TABLE IF NOT EXISTS transactions (
     meta_ct BLOB NOT NULL,
     total_ct BLOB NOT NULL,
     balance_after_ct BLOB,
-    ct_level INTEGER,
-    ct_scale REAL,
     created_at TEXT NOT NULL DEFAULT (strftime('%FT%R:%fZ', 'now')),
     UNIQUE (user_id, user_seq)
 );
-
-CREATE INDEX IF NOT EXISTS idx_tx_user_created ON transactions(user_id, user_seq DESC);
