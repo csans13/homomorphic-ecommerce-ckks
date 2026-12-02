@@ -4,220 +4,193 @@ import base64
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 import tenseal as ts
 
 @dataclass
+class CKKSConfig:
+    # Konfigurasi utama skema homomorphic encryption CKKS.
+    polynomial_degree: int = 8192
+    modulus_chain: list[int] = field(default_factory=lambda: [60, 40, 40, 60])
+    scaling_factor: float = float(2**40)
+
+@dataclass
+class TransactionMetadataVector:
+    # Representasi vektor transaksi terenkripsi untuk satu item/transaksi.
+    # Urutan slot vektor: [balance, quantity, charge] (bertipe float).
+    record_id: str
+    user_id: str
+    product_id: str
+    fields: tuple[str, ...] = ("balance", "quantity", "charge")
+    encrypted_vector_b64: str = ""
+    extra_metadata: dict[str, Any] = field(default_factory=dict)
+
 class IDMapper:
-    # pemetaan ID record eksternal ke ID slot vektor/ciphertext internal
-    id_to_slot: Dict[str, int] = field(default_factory=dict)
-    slot_to_id: Dict[int, str] = field(default_factory=dict)
-    _next_slot: int = 0
+    # Pemetaan ID domain transaksi ke indeks slot/penyimpanan.
+    def __init__(self) -> None:
+        self._id_to_index: dict[str, int] = {}
+        self._index_to_id: dict[int, str] = {}
+        self._records: dict[str, TransactionMetadataVector] = {}
 
-    def register(self, record_id: str, slot: int | None = None) -> int:
-        if record_id in self.id_to_slot:
-            return self.id_to_slot[record_id]
-        
-        if slot is None:
-            assigned_slot = self._next_slot
+    def register(self, record: TransactionMetadataVector) -> int:
+        if record.record_id in self._id_to_index:
+            idx = self._id_to_index[record.record_id]
         else:
-            assigned_slot = slot
+            idx = len(self._id_to_index)
+            self._id_to_index[record.record_id] = idx
+            self._index_to_id[idx] = record.record_id
+        self._records[record.record_id] = record
+        return idx
 
-        self.id_to_slot[record_id] = assigned_slot
-        self.slot_to_id[assigned_slot] = record_id
-        self._next_slot = max(self._next_slot, assigned_slot + 1)
-        return assigned_slot
+    def get_index(self, record_id: str) -> int:
+        return self._id_to_index[record_id]
 
-    def get_slot(self, record_id: str) -> int:
-        return self.id_to_slot[record_id]
+    def get_id_by_index(self, index: int) -> str:
+        return self._index_to_id[index]
 
-    def get_id(self, slot: int) -> str:
-        return self.slot_to_id[slot]
+    def get_record(self, record_id: str) -> TransactionMetadataVector:
+        return self._records[record_id]
 
-    def remove_by_id(self, record_id: str) -> int | None:
-        slot = self.id_to_slot.pop(record_id, None)
-        if slot is not None:
-            self.slot_to_id.pop(slot, None)
-        return slot
-
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
-            "next_slot": self._next_slot,
-            "entries": [{"id": rec_id, "slot": slot} for rec_id, slot in self.id_to_slot.items()]
+            "id_to_index": self._id_to_index,
+            "records": {
+                rid: {
+                    "record_id": rec.record_id,
+                    "user_id": rec.user_id,
+                    "product_id": rec.product_id,
+                    "fields": list(rec.fields),
+                    "encrypted_vector_b64": rec.encrypted_vector_b64,
+                    "extra_metadata": rec.extra_metadata,
+                }
+                for rid, rec in self._records.items()
+            },
         }
 
     @classmethod
-    def from_dict(cls, data: Dict[str, Any]) -> IDMapper:
+    def from_dict(cls, payload: dict[str, Any]) -> IDMapper:
         mapper = cls()
-        for entry in data.get("entries", []):
-            mapper.register(entry["id"], entry["slot"])
-        mapper._next_slot = max(mapper._next_slot, int(data.get("next_slot", 0)))
+        id_to_index = {str(k): int(v) for k, v in payload.get("id_to_index", {}).items()}
+        mapper._id_to_index = id_to_index
+        mapper._index_to_id = {v: k for k, v in id_to_index.items()}
+        for rid, item in payload.get("records", {}).items():
+            mapper._records[rid] = TransactionMetadataVector(
+                record_id=item["record_id"],
+                user_id=item["user_id"],
+                product_id=item["product_id"],
+                fields=tuple(item.get("fields", ("balance", "quantity", "charge"))),
+                encrypted_vector_b64=item["encrypted_vector_b64"],
+                extra_metadata=item.get("extra_metadata", {}),
+            )
         return mapper
 
-    def save(self, path: str | Path) -> Path:
-        out_path = Path(path)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(self.to_dict(), indent=2), encoding="utf-8")
-        return out_path
 
-    @classmethod
-    def load(cls, path: str | Path) -> IDMapper:
-        in_path = Path(path)
-        data = json.loads(in_path.read_text(encoding="utf-8"))
-        return cls.from_dict(data)
-
-class MetadataEncoder:
-    # Encoder untuk metadata ke vektor numerik dengan panjang tetap untuk operasi homomorfik dengan skema CKKS
-    def __init__(self, feature_keys: List[str], defaults: dict[str, float] | None = None) -> None:
-        self.feature_keys = feature_keys
-        self.defaults = defaults or {}
-
-    def encode(self, metadata: dict[str, Any]) -> List[float]:
-        vec: list[float] = []
-        for key in self.feature_keys:
-            raw_val = metadata.get(key, self.defaults.get(key, 0))
-            if isinstance(raw_val, bool):
-                val: float | int = int(raw_val)
-            elif isinstance(raw_val, (int, float)):
-                val = raw_val
-            else:
-                raise TypeError(f"Metadata field '{key}' must be a numeric or boolean, got {type(raw_val).__name__}.")
-
-            vec.append(float(val))
-        return vec
-
-    def decode(self, values: List[float]) -> dict[str, float]:
-        return {
-            key: values[idx] if idx < len(values) else self.defaults.get(key, 0)
-            for idx, key in enumerate(self.feature_keys)
-        }
-
-class TenSEALCryptoEngine:
-    # Engine kriptografi TenSEAL untuk key persistence, enkripsi/dekripsi, metadata vektor, dan pemetaan ID
-    def __init__(self, context: ts.Context | None = None) -> None:
-        self.context = ts.context | None = context
+class CKKSCryptoEngine:
+    # Engine kriptografi CKKS berbasis TenSEAL untuk transaksi.
+    def __init__(self, config: CKKSConfig | None = None) -> None:
+        self.config = config or CKKSConfig()
+        self.context: ts.Context | None = None
         self.id_mapper = IDMapper()
 
-    @staticmethod
-    def generate_ckks_context(
-        poly_modulus_degree: int = 8192,
-        coeff_mod_bit_sizes: List[int] | None = None,
-        global_scale: float = 2**40,
-        generate_galois_keys: bool = True,
-        generate_relin_keys: bool = True
-    ) -> ts.Context:
-        if coeff_mod_bit_sizes is None:
-            coeff_mod_bit_sizes = [60, 40, 40, 60]  # Default untuk poly_modulus_degree=8192
-
+    def generate_keys(self, enable_galois: bool = True, enable_relin: bool = True) -> ts.Context:
         context = ts.context(
             ts.SCHEME_TYPE.CKKS,
-            poly_modulus_degree=poly_modulus_degree,
-            coeff_mod_bit_sizes=coeff_mod_bit_sizes
+            poly_modulus_degree=self.config.polynomial_degree,
+            coeff_mod_bit_sizes=self.config.modulus_chain,
         )
-        context.global_scale = global_scale
-
-        if generate_galois_keys:
+        context.global_scale = self.config.scaling_factor
+        if enable_galois:
             context.generate_galois_keys()
-        if generate_relin_keys:
+        if enable_relin:
             context.generate_relin_keys()
-
+        self.context = context
         return context
 
-    def keygen(
-        self,
-        poly_modulus_degree: int = 8192,
-        coeff_mod_bit_sizes: List[int] | None = None,
-        global_scale: float = 2**40,
-    ) -> ts.Context:
-        self.context = self.generate_ckks_context(
-            poly_modulus_degree=poly_modulus_degree,
-            coeff_mod_bit_sizes=coeff_mod_bit_sizes,
-            global_scale=global_scale
-        )
-        return self.context
-
-    def save_context(self, path: str | Path, *, save_secret_key: bool = True) -> Path:
+    def save_context(self, path: str | Path, include_secret_key: bool = True) -> None:
         if self.context is None:
-            raise ValueError("Context belum diinisialisasi. Panggil keygen() terlebih dahulu.")
-        out_path = Path(path)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        raw_bytes = self.context.serialize(save_secret_key=save_secret_key)
-        out_path.write_bytes(raw_bytes)
-        return out_path
+            raise RuntimeError("Context belum diinisialisasi. Jalankan generate_keys() atau load_context().")
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        serialized = self.context.serialize(save_secret_key=include_secret_key)
+        path.write_bytes(serialized)
 
     def load_context(self, path: str | Path) -> ts.Context:
-        raw_bytes = Path(path).read_bytes()
-        self.context = ts.context_from(raw_bytes)
-        return self.context
+        path = Path(path)
+        context = ts.context_from(path.read_bytes())
+        context.global_scale = self.config.scaling_factor
+        self.context = context
+        return context
 
-    def _require_context(self) -> ts.Context:
+    def encrypt_vector(self, values: list[float]) -> ts.CKKSVector:
+        # Mengenkripsi list float menjadi CKKSVector.
         if self.context is None:
-            raise ValueError("Context belum diinisialisasi. Panggil keygen() atau load_context() terlebih dahulu.")
-        return self.context
+            raise RuntimeError("Context belum tersedia.")
+        float_values = [float(v) for v in values]
+        return ts.ckks_vector(self.context, float_values)
 
-    def encrypt_vector(
-        self,
-        vector: List[float],
-    ) -> ts.CKKSVector:
-        context = self._require_context()
-        return ts.ckks_vector(context, [float(v) for v in vector])
+    def decrypt_vector(self, enc_vector: ts.CKKSVector, expected_len: int | None = None) -> list[float]:
+        # Mendekripsi CKKSVector menjadi list float.
+        decrypted = enc_vector.decrypt()
+        if expected_len is not None:
+            return [float(x) for x in decrypted[:expected_len]]
+        return [float(x) for x in decrypted]
 
-    def decrypt_vector(
-        self,
-        encrypted_vector: ts.CKKSVector,
-        secret_key: bytes | None = None
-    ) -> List[float]:
-        if secret_key is not None:
-            return encrypted_vector.decrypt(secret_key)
-        return encrypted_vector.decrypt()
-
-    def serialize_vector(self, encrypted_vector: ts.CKKSVector) -> bytes:
-        return encrypted_vector.serialize()
-
-    def deserialize_vector(
-        self,
-        payload: bytes,
-    ) -> ts.CKKSVector:
-        context = self._require_context()
-        return ts.ckks_vector_from(context, payload)
-
-    def encode_b64(self, payload: bytes) -> str:
-        return base64.b64encode(payload).decode("ascii")
-
-    def decode_b64(self, encoded: str) -> bytes:
-        return base64.b64decode(encoded.encode("ascii"))
-
-    def encrypt_metadata_record(
+    def encrypt_transaction(
         self,
         record_id: str,
-        metadata: dict[str, Any],
-        encoder: MetadataEncoder,
-    ) -> dict[str, Any]:
-        slot = self.id_mapper.register(record_id)
-        plain_vector = encoder.encode(metadata)
-        encrypted_vector = self.encrypt_vector(plain_vector)
-        return {
-            "record_id": record_id,
-            "slot": slot,
-            "features": encoder.feature_keys,
-            "ciphertext_b64": self.encode_b64(self.serialize_vector(encrypted_vector))
-        }
+        user_id: str,
+        product_id: str,
+        balance: float,
+        quantity: float,
+        charge: float,
+        extra_metadata: dict[str, Any] | None = None,
+    ) -> TransactionMetadataVector:
+        # Mengenkripsi data transaksi [balance, quantity, charge] sebagai metadata vector dan mendaftarkannya ke IDMapper.
+        enc_vec = self.encrypt_vector([balance, quantity, charge])
+        encoded_b64 = base64.b64encode(enc_vec.serialize()).decode("ascii")
+        meta = TransactionMetadataVector(
+            record_id=record_id,
+            user_id=user_id,
+            product_id=product_id,
+            fields=("balance", "quantity", "charge"),
+            encrypted_vector_b64=encoded_b64,
+            extra_metadata=extra_metadata or {},
+        )
+        self.id_mapper.register(meta)
+        return meta
 
-    def decrypt_metadata_record(
-        self,
-        record_payload: dict[str, Any],
-        encoder: MetadataEncoder,
-    ) -> dict[str, Any]:
-        encrypted_vector = self.deserialize_vector(self.decode_b64(record_payload["ciphertext_b64"]))
-        decrypted_vector = self.decrypt_vector(encrypted_vector)
-        resolved_id = record_payload.get("record_id")
+    def decrypt_transaction_by_id(self, record_id: str) -> dict[str, float]:
+        # Mengambil vektor terenkripsi berdasarkan record_id dan mendekripsinya per field.
+        if self.context is None:
+            raise RuntimeError("Context belum tersedia.")
+        meta = self.id_mapper.get_record(record_id)
+        raw_bytes = base64.b64decode(meta.encrypted_vector_b64.encode("ascii"))
+        enc_vec = ts.ckks_vector_from(self.context, raw_bytes)
+        values = self.decrypt_vector(enc_vec, expected_len=len(meta.fields))
+        return dict(zip(meta.fields, values))
 
-        if resolved_id is None and "slot" in record_payload:
-            resolved_id = self.id_mapper.get_id(record_payload["slot"])
+    def compute_encrypted_charge_total(self, record_id: str) -> ts.CKKSVector:
+        # Contoh operasi homomorfik pada vektor transaksi:
+        # mengambil slot quantity dan charge, lalu mengalikan keduanya secara terenkripsi.
+        if self.context is None:
+            raise RuntimeError("Context belum tersedia.")
+        meta = self.id_mapper.get_record(record_id)
+        raw_bytes = base64.b64decode(meta.encrypted_vector_b64.encode("ascii"))
+        enc_vec = ts.ckks_vector_from(self.context, raw_bytes)
+        qty_vec = ts.ckks_vector(self.context, [1.0 if f == "quantity" else 0.0 for f in meta.fields])
+        charge_vec = ts.ckks_vector(self.context, [1.0 if f == "charge" else 0.0 for f in meta.fields])
+        only_qty = enc_vec * qty_vec
+        only_charge = enc_vec * charge_vec
+        return only_qty * only_charge
 
-        return {
-            "record_id": resolved_id,
-            "slot": record_payload.get("slot"),
-            "metadata": encoder.decode(decrypted_vector),
-        }
+    def save_id_mapping(self, path: str | Path) -> None:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(self.id_mapper.to_dict(), indent=2), encoding="utf-8")
+
+    def load_id_mapping(self, path: str | Path) -> IDMapper:
+        path = Path(path)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        self.id_mapper = IDMapper.from_dict(payload)
+        return self.id_mapper
