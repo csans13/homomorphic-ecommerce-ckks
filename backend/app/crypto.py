@@ -8,12 +8,29 @@ from typing import Any
 
 import tenseal as ts
 
+from app.config import (
+    CKKSProfileConfig,
+    CKKSProfileName,
+    CKKS_PROFILES,
+    settings,
+)
+
+
 @dataclass
 class CKKSConfig:
     # Konfigurasi utama skema homomorphic encryption CKKS.
     polynomial_degree: int = 8192
     modulus_chain: list[int] = field(default_factory=lambda: [60, 40, 40, 60])
     scaling_factor: float = float(2**40)
+
+    @classmethod
+    def from_profile(cls, profile: CKKSProfileConfig) -> CKKSConfig:
+        return cls(
+            polynomial_degree=profile.poly_modulus_degree,
+            modulus_chain=list(profile.coeff_mod_bit_sizes),
+            scaling_factor=profile.global_scale,
+        )
+
 
 @dataclass
 class TransactionMetadataVector:
@@ -88,24 +105,116 @@ class IDMapper:
 
 class CKKSCryptoEngine:
     # Engine kriptografi CKKS berbasis TenSEAL untuk transaksi.
-    def __init__(self, config: CKKSConfig | None = None) -> None:
-        self.config = config or CKKSConfig()
+    def __init__(
+        self,
+        config: CKKSConfig | None = None,
+        *,
+        profile: CKKSProfileConfig | None = None,
+        fallback_profile: CKKSProfileConfig | None = None,
+    ) -> None:
+        if config is not None and profile is not None:
+            raise ValueError("Provide either config or profile, not both.")
+
+        if config is None:
+            self.profile = profile or settings.active_profile
+            self.fallback_profile = fallback_profile or (
+                settings.fallback_profile
+                if self.profile == settings.active_profile
+                else CKKS_PROFILES[
+                    CKKSProfileName.PROFILE_B
+                    if self.profile.name == CKKSProfileName.PROFILE_A
+                    else CKKSProfileName.PROFILE_A
+                ]
+            )
+            self.config = CKKSConfig.from_profile(self.profile)
+        else:
+            self.profile = None
+            self.fallback_profile = None
+            self.config = config
         self.context: ts.Context | None = None
         self.id_mapper = IDMapper()
+        self.fallback_used = False
+        self.fallback_error: str | None = None
 
-    def generate_keys(self, enable_galois: bool = True, enable_relin: bool = True) -> ts.Context:
+    def _generate_context(
+        self,
+        config: CKKSConfig,
+        enable_galois: bool,
+        enable_relin: bool,
+    ) -> ts.Context:
         context = ts.context(
             ts.SCHEME_TYPE.CKKS,
-            poly_modulus_degree=self.config.polynomial_degree,
-            coeff_mod_bit_sizes=self.config.modulus_chain,
+            poly_modulus_degree=config.polynomial_degree,
+            coeff_mod_bit_sizes=config.modulus_chain,
         )
-        context.global_scale = self.config.scaling_factor
+        context.global_scale = config.scaling_factor
         if enable_galois:
             context.generate_galois_keys()
         if enable_relin:
             context.generate_relin_keys()
-        self.context = context
         return context
+
+    def generate_keys(
+        self,
+        enable_galois: bool | None = None,
+        enable_relin: bool | None = None,
+    ) -> ts.Context:
+        self.context = None
+        self.fallback_used = False
+        self.fallback_error = None
+
+        if self.profile is None:
+            context = self._generate_context(
+                self.config,
+                enable_galois=True if enable_galois is None else enable_galois,
+                enable_relin=True if enable_relin is None else enable_relin,
+            )
+            self.context = context
+            return context
+
+        active_profile = self.profile
+        profiles = [active_profile]
+        if self.fallback_profile is not None and self.fallback_profile != active_profile:
+            profiles.append(self.fallback_profile)
+
+        errors: list[ValueError | RuntimeError] = []
+        for index, profile in enumerate(profiles):
+            profile_config = CKKSConfig.from_profile(profile)
+            try:
+                context = self._generate_context(
+                    profile_config,
+                    enable_galois=(
+                        profile.allow_galois_keys
+                        if enable_galois is None
+                        else enable_galois
+                    ),
+                    enable_relin=(
+                        profile.allow_relin_keys
+                        if enable_relin is None
+                        else enable_relin
+                    ),
+                )
+            except (ValueError, RuntimeError) as exc:
+                errors.append(exc)
+                continue
+
+            self.context = context
+            self.config = profile_config
+            self.profile = profile
+            self.fallback_used = index > 0
+            self.fallback_error = str(errors[0]) if errors else None
+            return context
+
+        active_error = errors[0]
+        if len(errors) == 1:
+            raise RuntimeError(
+                f"CKKS profile {active_profile.name.value} failed: {active_error}"
+            ) from active_error
+
+        raise RuntimeError(
+            f"CKKS profile {active_profile.name.value} and fallback "
+            f"{profiles[1].name.value} both failed: {errors[0]}; {errors[1]}"
+        ) from errors[1]
 
     def save_context(self, path: str | Path, include_secret_key: bool = True) -> None:
         if self.context is None:
@@ -118,7 +227,6 @@ class CKKSCryptoEngine:
     def load_context(self, path: str | Path) -> ts.Context:
         path = Path(path)
         context = ts.context_from(path.read_bytes())
-        context.global_scale = self.config.scaling_factor
         self.context = context
         return context
 
