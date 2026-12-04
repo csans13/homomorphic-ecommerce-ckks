@@ -1,8 +1,11 @@
 import { test, expect } from '@playwright/test'
 
-// See here how to get started:
-// https://playwright.dev/docs/intro
-test('visits the app root url', async ({ page }) => {
+test('Render kelima layanan toko pada navigasi', async ({ page }) => {
   await page.goto('/')
-  await expect(page.locator('h1')).toHaveText('You did it!')
+  const nav = page.getByRole('navigation')
+  await expect(nav.getByRole('link', { name: 'Activate' })).toBeVisible()
+  await expect(nav.getByRole('link', { name: 'Balance' })).toBeVisible()
+  await expect(nav.getByRole('link', { name: 'Topup' })).toBeVisible()
+  await expect(nav.getByRole('link', { name: 'Transact' })).toBeVisible()
+  await expect(nav.getByRole('link', { name: 'History' })).toBeVisible()
 })
