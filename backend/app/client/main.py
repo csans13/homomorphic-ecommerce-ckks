@@ -3,19 +3,39 @@ import binascii
 import json
 import logging
 import math
+import os
 
 import tenseal as ts
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from app.config import CKKSProfileConfig, CKKSProfileName, CKKS_PROFILES, settings
 from app.crypto import CKKSCryptoEngine
+
+def _build_cors_origins() -> list[str]:
+    default_origins = ["http://localhost:5173", "http://127.0.0.1:5173"]
+    extra = os.getenv("CORS_ORIGINS", "")
+    for item in extra.split(","):
+        origin = item.strip()
+        if origin and origin not in default_origins:
+            default_origins.append(origin)
+    return default_origins
 
 app = FastAPI(
     title="CKKS Store Client",
     version="0.1.0",
     description="Client-side key management, encryption, and decryption for CKKS.",
 )
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_build_cors_origins(),
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 logger = logging.getLogger(__name__)
 
 KEY_DIR = settings.key_store_path

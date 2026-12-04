@@ -1,14 +1,13 @@
-"""Store server (secret key tidak publik).
-Placeholder sementara (agar http://localhost:8000/docs bisa render)
+# Store server (secret key tidak publik).
+# Placeholder sementara (agar http://localhost:8000/docs bisa render)
 
-Layanan:
-- Activate: POST /activate
-- CheckBalance: GET /balance/{user_id}
-- Topup: POST /topup
-- Transact: POST /transact
-- GetTransact: GET /transactions/{user_id}
-- GetCatalog: GET /catalog
-"""
+# Layanan:
+# - Activate: POST /activate
+# - CheckBalance: GET /balance/{user_id}
+# - Topup: POST /topup
+# - Transact: POST /transact
+# - GetTransact: GET /transactions/{user_id}
+# - GetCatalog: GET /catalog
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
