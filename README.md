@@ -1,2 +1,101 @@
-Dokumentasi API wajib (Activate, CheckBalance, Topup, Transact, dan GetTransact):  
-Jalankan `.venv/bin/uvicorn app.server.main:app --reload --port 8000`, lalu buka `http://localhost:8000/docs`
+# Homomorphic E-commerce
+
+Aplikasi toko online sederhana yang memakai skema CKKS (TenSEAL). Saldo, nominal topup, kuantitas, dan total tagihan dikirim dan disimpan sebagai ciphertext; kunci rahasia hanya ada di sisi client.
+
+## Proses
+
+| Proses | Port | Peran |
+|---|---|---|
+| Client crypto service | 8001 | Keygen, enkripsi, dekripsi (menyimpan secret key) |
+| Store server | 8000 | REST API, evaluasi ciphertext, penyimpanan SQLite |
+| Frontend (Vue) | 5173 | GUI web |
+
+## Dependency
+
+- Python 3.14+
+- uv <!--(atau pip)-->
+- Node.js 22+ dan npm
+
+## Cara Menjalankan
+
+### 1. Backend
+
+```bash
+cd backend
+cp .env.example .env
+uv sync
+```
+
+Jalankan dua proses di terminal terpisah:
+
+```bash
+# Terminal 1 — client crypto service (memegang secret key)
+uv run uvicorn app.client.main:app --port 8001
+
+# Terminal 2 — store server
+uv run uvicorn app.server.main:app --port 8000
+```
+
+<!-- Tanpa `uv`:
+
+```bash
+python -m venv .venv
+.venv/bin/pip install fastapi uvicorn tenseal python-dotenv
+.venv/bin/uvicorn app.client.main:app --port 8001
+.venv/bin/uvicorn app.server.main:app --port 8000
+``` -->
+
+Database SQLite dan data katalog dibuat otomatis saat server pertama kali dijalankan
+(`backend/data/app.db`). Untuk mengisi ulang katalog secara manual:
+
+```bash
+uv run python scripts/seed.py
+```
+
+### 2. Frontend
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Buka `http://localhost:5173`.
+
+## Cara pakai
+
+1. **Activate**: isi User ID, pilih profil CKKS (A atau B), lalu klik *Generate keys & activate*. Proses ini akan generate kunci di client service dan mengenkripsi saldo awal 0.
+2. **Balance**: lihat saldo hasil dekripsi beserta potongan Base64 ciphertext-nya.
+3. **Topup**: isi nominal (nominal dienkripsi di client, sebelum dikirim ke server).
+4. **Transact**: pilih produk, kode diskon, dan kuantitas. Server menghitung tagihan pada ciphertext, lalu mengembalikan total dan saldo baru untuk didekripsi di client.
+5. **History**: riwayat transaksi beserta ciphertext metadata dan total tagihan.
+
+Setiap halaman menampilkan pratinjau ciphertext (Base64) di samping hasil dekripsi, serta
+panel Raw JSON untuk melihat isi permintaan dan respons.
+
+## Konfigurasi
+
+Variabel di `backend/.env`:
+
+| Variabel | Default | Keterangan |
+|---|---|---|
+| `DB_PATH` | `data/app.db` | Lokasi database SQLite |
+| `CKKS_PROFILE` | `A` | Profil CKKS awal (`A` atau `B`) |
+| `CKKS_CURRENCY_DECIMALS` | `2` | Jumlah desimal saat dekripsi |
+| `CKKS_KEY_STORE_PATH` | `data/ckks_keys` | Lokasi penyimpanan kunci client |
+| `CORS_ORIGINS` | `http://localhost:5173` | Origin frontend yang diizinkan |
+
+URL backend untuk frontend dapat diubah lewat `VITE_SERVER_URL` dan `VITE_CLIENT_URL`
+(default: `http://localhost:8000` dan `http://localhost:8001`).
+
+## Dokumentasi API
+
+- Swagger UI server: `http://localhost:8000/docs`
+- Swagger UI client service: `http://localhost:8001/docs`
+
+## Pengujian
+
+```bash
+cd backend && uv run pytest
+cd frontend && npm run type-check && npm run test:unit
+```
