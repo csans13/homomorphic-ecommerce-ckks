@@ -20,18 +20,18 @@ npm run test:e2e
 
 ## Keterangan U01–U10
 
-| ID | Skenario (spesifikasi) | Test | Status |
+| ID | Skenario dan Hasil yang Diharapkan | Test | Status |
 |---|---|---|---|
-| U01 | Aktivasi dengan enkripsi nol, lalu `CheckBalance`; hasil dekripsi ≈ 0 sesuai toleransi | `test_server_p3.py::test_e2e_client_service_and_store_server_gui_flow` (langkah 1–2), `test_reference_transaction_and_eval_metrics` (saldo awal) | Lulus |
-| U02 | Persistensi kunci: restart client dan server, impor kunci lama, saldo + riwayat tetap terdekripsi tanpa keygen baru | `test_server_p3.py::test_u02_restart_client_and_server_preserve_balance_and_history`, `test_client_keys_p2.py::test_u02_export_then_import_restores_the_same_secret_key`, `::test_u02_import_rejects_non_secret_context` | Lulus |
-| U03 | Isolasi dua akun berkunci berbeda; kunci akun lain tidak memulihkan ciphertext | `test_server_p3.py::test_u03_multi_user_isolation`, `test_client_keys_p2.py::test_u03_each_user_has_distinct_keys` | Lulus |
-| U04 | Topup berulang nominal bulat dan desimal; saldo = penjumlahan acuan | `test_server_p3.py::test_u04_repeated_topup_integer_and_decimal` | Lulus |
-| U05 | Diskon persentase, potongan tetap, dan kombinasi; cek tagihan, saldo akhir, dan `GetTransact` | `test_server_p3.py::test_u05_discount_percent_fixed_and_combined_with_history`, `test_reference_transaction_and_eval_metrics`, `test_e2e_client_service_and_store_server_gui_flow` (riwayat) | Lulus |
-| U06 | Tagihan melebihi saldo; server tetap mengurangi, klien mendeteksi saldo negatif | `test_server_p3.py::test_u06_insufficient_balance_deducts_into_negative` | Lulus |
-| U07 | Batas kedalaman perkalian tanpa bootstrapping; catat level + skala tiap tahap dan penolakan pustaka | `test_server_p3.py::test_u07_multiplication_depth_limit_without_bootstrapping` | Lulus |
-| U08 | JSON/tipe/Base64/objek biner tidak valid ditolak 400 tanpa mengubah DB; uji perubahan ciphertext yang masih dapat dimuat | `test_server_p3.py::test_u08_invalid_payloads_and_corrupt_ciphertexts_preserve_db`, `test_u08_malleable_valid_ciphertext_perturbation_separate` (secret key ditolak: `SECRET_KEY_FORBIDDEN`) | Lulus |
-| U09 | Relinearization key dari pasangan kunci lain pada evaluasi terisolasi; hasil dekripsi tidak sesuai acuan | `test_server_p3.py::test_u09_foreign_relinearization_key_breaks_decryption` | Lulus |
-| U10 | Akun belum aktivasi: `CheckBalance`, `Topup`, `Transact`, `GetTransact` → 404 | `test_server_p3.py::test_u10_unactivated_account_returns_404` | Lulus |
+| U01 | Aktifkan akun dengan enkripsi nol, lalu panggil CheckBalance. (Hasil dekripsi mendekati nol sesuai toleransi yang ditetapkan.) | `test_server_p3.py::test_e2e_client_service_and_store_server_gui_flow` (langkah 1–2), `test_reference_transaction_and_eval_metrics` (saldo awal) | Lulus |
+| U02 | Tutup dan jalankan ulang klien serta server. Impor kunci dan parameter lama (sehingga saldo serta riwayat tetap dapat didekripsi tanpa pembangkitan kunci baru). | `test_server_p3.py::test_u02_restart_client_and_server_preserve_balance_and_history`, `test_client_keys_p2.py::test_u02_export_then_import_restores_the_same_secret_key`, `::test_u02_import_rejects_non_secret_context` | Lulus |
+| U03 | Gunakan sedikitnya dua akun dengan kunci berbeda. Transaksi tiap akun tetap terpisah (sehingga kunci akun kedua tidak memulihkan nilai benar ciphertext akun pertama). | `test_server_p3.py::test_u03_multi_user_isolation`, `test_client_keys_p2.py::test_u03_each_user_has_distinct_keys` | Lulus |
+| U04 | Lakukan topup dengan nominal bulat dan desimal. (Bandingkan saldo hasil dekripsi dengan penjumlahan acuan.) | `test_server_p3.py::test_u04_repeated_topup_integer_and_decimal` | Lulus |
+| U05 | Uji diskon persentase, potongan tetap, dan kombinasinya. (Periksa tagihan, saldo akhir, serta seluruh riwayat melalui GetTransact.) | `test_server_p3.py::test_u05_discount_percent_fixed_and_combined_with_history`, `test_reference_transaction_and_eval_metrics`, `test_e2e_client_service_and_store_server_gui_flow` (riwayat) | Lulus |
+| U06 | Jalankan transaksi dengan tagihan di atas saldo. Server tetap mengurangi saldo (sehingga klien mendeteksi saldo negatif setelah dekripsi). | `test_server_p3.py::test_u06_insufficient_balance_deducts_into_negative` | Lulus |
+| U07 | Uji perkalian beruntun sampai melewati kapasitas tanpa bootstrapping. (Catat level dan skala tiap tahap, serta penolakan pustaka atau galat hasil yang melampaui toleransi.) | `test_server_p3.py::test_u07_multiplication_depth_limit_without_bootstrapping` | Lulus |
+| U08 | Uji JSON atau tipe data yang salah, Base64 tidak valid, dan objek biner yang gagal dimuat. (Server mengembalikan HTTP 400 tanpa mengubah data. Uji perubahan ciphertext yang masih dapat dimuat secara terpisah.) | `test_server_p3.py::test_u08_invalid_payloads_and_corrupt_ciphertexts_preserve_db`, `test_u08_malleable_valid_ciphertext_perturbation_separate` (secret key ditolak: `SECRET_KEY_FORBIDDEN`) | Lulus |
+| U09 | Gunakan relinearization key dari pasangan kunci lain pada evaluasi terisolasi. (Catat penolakan pustaka atau hasil dekripsi yang tidak sesuai acuan.) | `test_server_p3.py::test_u09_foreign_relinearization_key_breaks_decryption` | Lulus |
+| U10 | Panggil CheckBalance, Topup, atau Transact untuk ID yang belum diaktifkan. (Server mengembalikan HTTP 400 atau 404 sesuai dokumentasi.) | `test_server_p3.py::test_u10_unactivated_account_returns_404` | Lulus |
 
 Test pendukung di luar U01–U10: `test_profile_b.py` (profil B end-to-end),
 `test_config.py` (parsing profil), `test_legacy_user_crypto_auto_migration` (migrasi DB lama),
