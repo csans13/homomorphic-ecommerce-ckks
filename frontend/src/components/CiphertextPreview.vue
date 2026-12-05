@@ -22,7 +22,7 @@ async function copy(): Promise<void> {
     <div class="head">
       <span class="label">{{ label ?? 'ciphertext' }}</span>
       <span class="muted">{{ ct.length }} karakter</span>
-      <button class="copy" type="button" @click="copy">{{ copied ? 'tersalin' : 'salin' }}</button>
+      <button class="copy" type="button" @click="copy">{{ copied ? 'copied' : 'copy' }}</button>
     </div>
     <code>{{ short }}</code>
   </div>
