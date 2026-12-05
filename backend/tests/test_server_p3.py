@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import math
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,13 @@ from fastapi.testclient import TestClient
 
 import app.client.main as client_module
 import app.db as db_module
-from app.server.evaluate import EVAL_METRICS, nearest_rank_percentile
+from app.config import CKKS_PROFILES, CKKSProfileName
+from app.server.evaluate import (
+    EVAL_METRICS,
+    evaluate_transaction,
+    load_and_validate_public_context,
+    nearest_rank_percentile,
+)
 from app.server.main import app as server_app
 from scripts.seed import DISCOUNTS_SEED, PRODUCTS_SEED, seed_catalog
 
@@ -632,3 +639,298 @@ def test_u10_unactivated_account_returns_404(
     r_hist = client.get("/transactions/unactivated_user")
     assert r_hist.status_code == 404
     assert r_hist.json()["error"]["code"] == "USER_NOT_FOUND"
+
+
+def test_u02_restart_client_and_server_preserve_balance_and_history(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """U02: restart both processes, import the old key, and still decrypt balance + history."""
+    db_path = tmp_path / "restart.db"
+    monkeypatch.setattr(db_module, "DB_PATH", db_path)
+    db_module.init_db()
+    seed_catalog()
+    EVAL_METRICS.reset()
+
+    alice = ClientCKKSHelper()
+
+    def point_client_at(name: str) -> None:
+        key_dir = tmp_path / name
+        user_dir = key_dir / "users"
+        user_dir.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setattr(client_module, "KEY_DIR", key_dir)
+        monkeypatch.setattr(client_module, "SECRET_CONTEXT_PATH", key_dir / "secret_context.tenseal")
+        monkeypatch.setattr(client_module, "PROFILE_METADATA_PATH", key_dir / "secret_context.json")
+        monkeypatch.setattr(client_module, "USER_KEY_DIR", user_dir)
+
+    exported: dict[str, Any] | None = None
+
+    # First run: generate keys, activate, topup, transact.
+    with TestClient(server_app) as server:
+        point_client_at("client-1")
+        with TestClient(client_module.app) as local:
+            bundle = local.post("/keys/generate", json={"user_id": "alice", "profile": "A"}).json()
+            zero_ct = local.post(
+                "/encrypt", json={"user_id": "alice", "values": [0]}
+            ).json()["ciphertext_b64"]
+            assert (
+                server.post(
+                    "/activate",
+                    json={
+                        "user_id": "alice",
+                        "profile": bundle["profile"],
+                        "poly_modulus_degree": bundle["poly_modulus_degree"],
+                        "coeff_mod_bit_sizes": bundle["coeff_mod_bit_sizes"],
+                        "global_scale": bundle["global_scale"],
+                        "public_context_b64": bundle["public_context_b64"],
+                        "balance_ct": zero_ct,
+                    },
+                ).status_code
+                == 201
+            )
+            amount_ct = local.post(
+                "/encrypt", json={"user_id": "alice", "values": [100_000]}
+            ).json()["ciphertext_b64"]
+            assert server.post("/topup", json={"user_id": "alice", "amount_ct": amount_ct}).status_code == 200
+
+            qty_ct = local.post(
+                "/encrypt", json={"user_id": "alice", "values": [2]}
+            ).json()["ciphertext_b64"]
+            meta_ct = local.post(
+                "/encrypt", json={"user_id": "alice", "values": [1, 2, 1]}
+            ).json()["ciphertext_b64"]
+            tx = server.post(
+                "/transact",
+                json={
+                    "user_id": "alice",
+                    "product_id": "PRD-001",
+                    "discount_code": "ACUAN10K500",
+                    "quantity_ct": qty_ct,
+                    "meta_ct": meta_ct,
+                },
+            )
+            assert tx.status_code == 200
+
+            exported = local.post("/keys/export", json={"user_id": "alice"}).json()
+            assert exported["secret_context_b64"]
+
+    # Second run: new server process (same DB) and new client process (empty key store).
+    assert exported is not None
+    point_client_at("client-2")
+    with TestClient(server_app) as server_restarted:
+        with TestClient(client_module.app) as local_restarted:
+            imported = local_restarted.post(
+                "/keys/import",
+                json={"user_id": "alice", "secret_context_b64": exported["secret_context_b64"]},
+            )
+            assert imported.status_code == 200, imported.text
+
+            bal_ct = server_restarted.get("/balance/alice").json()["balance_ct"]
+            balance = local_restarted.post(
+                "/decrypt",
+                json={"user_id": "alice", "ciphertext_b64": bal_ct, "expected_length": 1},
+            ).json()["values"][0]
+            assert abs(balance - 78_000.0) < 0.5
+
+            history = server_restarted.get("/transactions/alice").json()["transactions"]
+            assert len(history) == 1
+            meta = local_restarted.post(
+                "/decrypt",
+                json={
+                    "user_id": "alice",
+                    "ciphertext_b64": history[0]["meta_ct"],
+                    "expected_length": 3,
+                },
+            ).json()["values"]
+            assert round(meta[0]) == 1
+            assert round(meta[1]) == 2
+            assert round(meta[2]) == 1
+
+
+def test_u04_repeated_topup_integer_and_decimal(
+    client: TestClient,
+    keypair_alice: ClientCKKSHelper,
+) -> None:
+    """U04: repeated topups (integer and decimal) match the reference sum."""
+    _activate_account(client, "alice", keypair_alice)
+
+    expected = 0.0
+    for amount in (100_000, 25_000, 1_234.56, 0.44):
+        response = client.post(
+            "/topup",
+            json={"user_id": "alice", "amount_ct": keypair_alice.encrypt_scalar_b64(amount)},
+        )
+        assert response.status_code == 200, response.text
+        expected += amount
+        decrypted = keypair_alice.decrypt_scalar_b64(response.json()["balance_ct"])
+        assert abs(decrypted - expected) < 0.01
+
+    balance = client.get("/balance/alice").json()["balance_ct"]
+    assert abs(keypair_alice.decrypt_scalar_b64(balance) - 126_235.0) < 0.01
+
+
+def test_u05_discount_percent_fixed_and_combined_with_history(
+    client: TestClient,
+    keypair_alice: ClientCKKSHelper,
+) -> None:
+    """U05: percentage, fixed, and combined discounts; bill, balance, and GetTransact match."""
+    _activate_account(client, "alice", keypair_alice)
+    assert (
+        client.post(
+            "/topup",
+            json={"user_id": "alice", "amount_ct": keypair_alice.encrypt_scalar_b64(100_000)},
+        ).status_code
+        == 200
+    )
+
+    unit_price = 12_500
+    quantity = 2
+    cases = [
+        # (code, numeric id, expected bill)
+        ("HEMAT10", 2, unit_price * quantity * 0.90),
+        ("POTONG500", 3, unit_price * quantity - 500),
+        ("KOMBO15K1000", 6, unit_price * quantity * 0.85 - 1_000),
+    ]
+
+    expected_balance = 100_000.0
+    tx_ids: list[str] = []
+    for code, numeric_id, expected_bill in cases:
+        response = client.post(
+            "/transact",
+            json={
+                "user_id": "alice",
+                "product_id": "PRD-001",
+                "discount_code": code,
+                "quantity_ct": keypair_alice.encrypt_scalar_b64(quantity),
+                "meta_ct": keypair_alice.encrypt_metadata_b64(1, quantity, numeric_id),
+            },
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        tx_ids.append(body["tx_id"])
+        expected_balance -= expected_bill
+
+        bill = keypair_alice.decrypt_scalar_b64(body["total_ct"])
+        balance = keypair_alice.decrypt_scalar_b64(body["balance_ct"])
+        assert abs(bill - expected_bill) < 1.0, (code, bill, expected_bill)
+        assert abs(balance - expected_balance) < 1.0, (code, balance, expected_balance)
+
+    history = client.get("/transactions/alice").json()["transactions"]
+    assert [row["tx_id"] for row in history] == tx_ids
+    for row, (code, numeric_id, expected_bill) in zip(history, cases):
+        assert abs(keypair_alice.decrypt_scalar_b64(row["total_ct"]) - expected_bill) < 1.0
+        meta = keypair_alice.decrypt_vector_b64(row["meta_ct"])
+        assert round(meta[0]) == 1
+        assert round(meta[1]) == quantity
+        assert round(meta[2]) == numeric_id
+
+
+def test_u06_insufficient_balance_deducts_into_negative(
+    client: TestClient,
+    keypair_alice: ClientCKKSHelper,
+) -> None:
+    """U06: a bill above the balance is still applied; the client decrypts a negative balance."""
+    _activate_account(client, "alice", keypair_alice)
+    assert (
+        client.post(
+            "/topup",
+            json={"user_id": "alice", "amount_ct": keypair_alice.encrypt_scalar_b64(10_000)},
+        ).status_code
+        == 200
+    )
+
+    response = client.post(
+        "/transact",
+        json={
+            "user_id": "alice",
+            "product_id": "PRD-001",
+            "discount_code": None,
+            "quantity_ct": keypair_alice.encrypt_scalar_b64(2),
+            "meta_ct": keypair_alice.encrypt_metadata_b64(1, 2, 0),
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    bill = keypair_alice.decrypt_scalar_b64(body["total_ct"])
+    balance = keypair_alice.decrypt_scalar_b64(body["balance_ct"])
+    assert abs(bill - 25_000.0) < 1.0
+    assert abs(balance - (-15_000.0)) < 1.0
+    assert balance < 0
+
+    history = client.get("/transactions/alice").json()["transactions"]
+    assert len(history) == 1
+    assert abs(keypair_alice.decrypt_scalar_b64(history[0]["total_ct"]) - 25_000.0) < 1.0
+
+
+def test_u07_multiplication_depth_limit_without_bootstrapping() -> None:
+    """U07: multiply until the profile-B modulus is exhausted; record level and scale per stage."""
+    profile = CKKS_PROFILES[CKKSProfileName.PROFILE_B]
+    context = ts.context(
+        ts.SCHEME_TYPE.CKKS,
+        poly_modulus_degree=profile.poly_modulus_degree,
+        coeff_mod_bit_sizes=list(profile.coeff_mod_bit_sizes),
+    )
+    context.global_scale = profile.global_scale
+    context.generate_relin_keys()
+
+    value = ts.ckks_vector(context, [1.5])
+    stages: list[dict[str, float]] = []
+    failure: Exception | None = None
+
+    for step in range(1, 20):
+        try:
+            value = value * value
+        except Exception as exc:  # noqa: BLE001 - the library rejects the exhausted level
+            failure = exc
+            break
+        ct = value.ciphertext()[0]
+        stages.append(
+            {
+                "step": step,
+                "level": ct.coeff_modulus_size(),
+                "scale": ct.scale,
+                "decrypted": value.decrypt()[0],
+            }
+        )
+
+    assert failure is not None, "multiplication should fail once the modulus chain is exhausted"
+    assert len(stages) == profile.max_multiplicative_depth
+    assert [stage["level"] for stage in stages] == [5, 4, 3, 2, 1]
+    assert all(abs(stage["scale"] - profile.global_scale) < 1.0 for stage in stages)
+    assert abs(stages[0]["decrypted"] - 1.5**2) < 1e-2
+    assert abs(stages[2]["decrypted"] - 1.5**8) < 1.0
+
+
+def test_u09_foreign_relinearization_key_breaks_decryption(
+    keypair_alice: ClientCKKSHelper,
+    keypair_bob: ClientCKKSHelper,
+) -> None:
+    """U09: evaluating with another key pair's context yields values Alice cannot decrypt correctly."""
+    bob_public_bytes = base64.b64decode(keypair_bob.export_public_context_b64())
+    bob_public_context = load_and_validate_public_context(bob_public_bytes)
+
+    balance_ct = base64.b64decode(keypair_alice.encrypt_scalar_b64(100_000))
+    quantity_ct = base64.b64decode(keypair_alice.encrypt_scalar_b64(2))
+    meta_ct = base64.b64decode(keypair_alice.encrypt_metadata_b64(1, 2, 1))
+
+    try:
+        result = evaluate_transaction(
+            bob_public_context,
+            balance_ct,
+            quantity_ct,
+            meta_ct,
+            unit_price=12_500,
+            discount_percent=0.10,
+            discount_amount=500,
+        )
+    except Exception:  # noqa: BLE001 - a library rejection is also an acceptable outcome
+        return
+
+    total_b64 = base64.b64encode(result.total_bill_ct_bytes).decode("ascii")
+    balance_b64 = base64.b64encode(result.new_balance_ct_bytes).decode("ascii")
+    decrypted_total = keypair_alice.decrypt_scalar_b64(total_b64)
+    decrypted_balance = keypair_alice.decrypt_scalar_b64(balance_b64)
+
+    assert abs(decrypted_total - 22_000.0) > 1_000.0
+    assert abs(decrypted_balance - 78_000.0) > 1_000.0
