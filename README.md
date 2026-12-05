@@ -29,10 +29,10 @@ uv sync
 Jalankan dua proses di terminal terpisah:
 
 ```bash
-# Terminal 1 — client crypto service (memegang secret key)
+# Terminal 1: client crypto service (memegang secret key)
 uv run uvicorn app.client.main:app --port 8001
 
-# Terminal 2 — store server
+# Terminal 2: store server
 uv run uvicorn app.server.main:app --port 8000
 ```
 
@@ -70,8 +70,15 @@ Buka `http://localhost:5173`.
 4. **Transact**: pilih produk, kode diskon, dan kuantitas. Server menghitung tagihan pada ciphertext, lalu mengembalikan total dan saldo baru untuk didekripsi di client.
 5. **History**: riwayat transaksi beserta ciphertext metadata dan total tagihan.
 
-Setiap halaman menampilkan pratinjau ciphertext (Base64) di samping hasil dekripsi, serta
-panel Raw JSON untuk melihat isi permintaan dan respons.
+Setiap halaman menampilkan pratinjau ciphertext (Base64) di samping hasil dekripsi, serta panel Raw JSON untuk melihat isi permintaan dan respons.
+
+### Manajemen kunci (per user)
+
+Client service menyimpan 1 konteks rahasia per `user_id` di `data/ckks_keys/users/`, jadi 2 akun (misalnya untuk U03) punya pasangan kunci berbeda dan tidak saling menimpa.
+
+- Export secret bundle pada halaman Activate mengunduh konteks lengkap (termasuk secret key) sebagai JSON. Simpan offline; jangan pernah dikirim ke server toko.
+- "Import secret bundle" memulihkan file hasil export ke slot `user_id` yang sedang diisi.
+- Endpoint terkait: `POST /keys/export`, `POST /keys/import`, `GET /keys/list`; endpoint `generate`, `public`, `encrypt`, dan `decrypt` menerima `user_id` opsional. Tanpa `user_id`, client service memakai slot lama di `data/ckks_keys/secret_context.tenseal`.
 
 ## Konfigurasi
 

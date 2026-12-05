@@ -12,17 +12,17 @@ const store = useAccountStore()
       <span class="muted">homomorphic e-commerce</span>
     </div>
     <nav>
-      <RouterLink to="/">Activate</RouterLink>
-      <RouterLink to="/balance">Balance</RouterLink>
+      <RouterLink to="/">Aktivasi</RouterLink>
+      <RouterLink to="/balance">Saldo</RouterLink>
       <RouterLink to="/topup">Topup</RouterLink>
-      <RouterLink to="/transact">Transact</RouterLink>
-      <RouterLink to="/history">History</RouterLink>
+      <RouterLink to="/transact">Transaksi</RouterLink>
+      <RouterLink to="/history">Riwayat</RouterLink>
     </nav>
     <div class="who">
       <span v-if="store.userId">user: {{ store.userId }}</span>
-      <span v-else class="muted">no account</span>
+      <span v-else class="muted">belum ada akun</span>
       <span :class="['badge', store.serverReady ? 'badge-ok' : 'badge-warn']">
-        {{ store.serverReady ? 'Server Ready' : 'Server Pending' }}
+        {{ store.serverReady ? 'Server siap' : 'Server belum siap' }}
       </span>
     </div>
   </header>

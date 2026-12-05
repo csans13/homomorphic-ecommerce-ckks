@@ -1,10 +1,12 @@
 import { SERVER_URL, fetchJson } from './http'
 import type {
   ActivationPayload,
+  ActivationResponse,
   BalanceResponse,
   CatalogProduct,
   HistoryItem,
   TopupPayload,
+  TopupResponse,
   TransactPayload,
   TransactResponse,
 } from './types'
@@ -13,17 +15,18 @@ import type {
 
 type Raw = Record<string, unknown>
 
-// The server contract is still being finalised
 function normalizeTx(raw: Raw): HistoryItem {
   return {
     tx_id: String(raw.tx_id ?? raw.transaction_id ?? ''),
     meta_ct: String(raw.meta_ct ?? raw.metadata_ct ?? ''),
     total_ct: String(raw.total_ct ?? raw.total_bill_ct ?? ''),
+    user_seq: typeof raw.user_seq === 'number' ? raw.user_seq : undefined,
+    created_at: typeof raw.created_at === 'string' ? raw.created_at : undefined,
   }
 }
 
-export function activate(payload: ActivationPayload): Promise<BalanceResponse | null> {
-  return fetchJson<BalanceResponse | null>(`${SERVER_URL}/activate`, {
+export function activate(payload: ActivationPayload): Promise<ActivationResponse | null> {
+  return fetchJson<ActivationResponse | null>(`${SERVER_URL}/activate`, {
     method: 'POST',
     body: JSON.stringify(payload),
   })
@@ -33,8 +36,8 @@ export function getBalance(userId: string): Promise<BalanceResponse | null> {
   return fetchJson<BalanceResponse | null>(`${SERVER_URL}/balance/${encodeURIComponent(userId)}`)
 }
 
-export function topup(payload: TopupPayload): Promise<BalanceResponse | null> {
-  return fetchJson<BalanceResponse | null>(`${SERVER_URL}/topup`, {
+export function topup(payload: TopupPayload): Promise<TopupResponse | null> {
+  return fetchJson<TopupResponse | null>(`${SERVER_URL}/topup`, {
     method: 'POST',
     body: JSON.stringify(payload),
   })

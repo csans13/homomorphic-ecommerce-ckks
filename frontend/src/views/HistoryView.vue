@@ -14,21 +14,21 @@ onMounted(() => {
 </script>
 
 <template>
-  <h1>Transaction history</h1>
+  <h1>Riwayat transaksi</h1>
 
   <p v-if="!store.userId" class="card">
-    No account yet. <RouterLink to="/">Activate one first</RouterLink>.
+    Belum ada akun. <RouterLink to="/">Aktivasi dulu</RouterLink>.
   </p>
 
   <template v-else>
     <section class="card">
       <div class="row" style="justify-content: space-between">
         <p class="muted">
-          Rows come back as ciphertext; the product, quantity, and discount are recovered by
-          decrypting the metadata vector on the client.
+          Setiap baris dikembalikan sebagai ciphertext; produk, kuantitas, dan diskon dipulihkan
+          dengan mendekripsi vektor metadata di client.
         </p>
         <button class="secondary" type="button" :disabled="store.loading" @click="store.loadHistory()">
-          {{ store.loading ? 'Loading…' : 'Reload' }}
+          {{ store.loading ? 'Memuat…' : 'Muat ulang' }}
         </button>
       </div>
       <StoreFeedback />
@@ -38,16 +38,20 @@ onMounted(() => {
       <table>
         <thead>
           <tr>
+            <th>#</th>
             <th>tx</th>
-            <th>product</th>
+            <th>waktu</th>
+            <th>produk</th>
             <th>qty</th>
-            <th>discount</th>
+            <th>diskon</th>
             <th>total</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="entry in store.history" :key="entry.txId">
-            <td><code>{{ entry.txId.slice(0, 8) }}…</code></td>
+            <td>{{ entry.seq ?? '-' }}</td>
+            <td><code>{{ entry.txId.slice(0, 12) }}…</code></td>
+            <td class="muted">{{ entry.createdAt ?? '-' }}</td>
             <td>{{ entry.productName }}</td>
             <td>{{ entry.quantity }}</td>
             <td>{{ entry.discountCode ?? '-' }}</td>

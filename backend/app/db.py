@@ -61,7 +61,11 @@ def immediate_transaction() -> Iterator[sqlite3.Connection]:
 
 
 def _migrate_legacy_user_crypto_if_needed(conn: sqlite3.Connection) -> None:
-    """Drop/recreate legacy `user_crypto` table if redundant `public_key_blob`/`relin_key_blob` exist."""
+    """Rebuild a legacy `user_crypto` table into the current single-blob shape.
+
+    Legacy shapes: separate `public_key_blob`/`relin_key_blob`/`private_key_blob`
+    columns, or a single `public_context_blob` column (renamed to `params_blob`).
+    """
     cols = {
         row["name"]
         for row in conn.execute("PRAGMA table_info(user_crypto)").fetchall()
@@ -69,8 +73,10 @@ def _migrate_legacy_user_crypto_if_needed(conn: sqlite3.Connection) -> None:
     if not cols:
         return
     legacy_cols = {"public_key_blob", "relin_key_blob", "private_key_blob"}
-    if not (cols & legacy_cols):
+    if not (cols & legacy_cols) and "public_context_blob" not in cols:
         return
+    # Earlier drafts used `public_context_blob`; both map onto `params_blob`.
+    context_col = "params_blob" if "params_blob" in cols else "public_context_blob"
 
     conn.execute("PRAGMA foreign_keys = OFF;")
     try:
@@ -92,14 +98,14 @@ def _migrate_legacy_user_crypto_if_needed(conn: sqlite3.Connection) -> None:
             """
         )
         conn.execute(
-            """
+            f"""
             INSERT INTO user_crypto_new (
                 user_id, profile, poly_modulus_degree, coeff_mod_bit_sizes,
                 global_scale, params_blob, lib_name, lib_version, format_version, updated_at
             )
             SELECT
                 user_id, profile, poly_modulus_degree, coeff_mod_bit_sizes,
-                global_scale, params_blob, lib_name, lib_version, format_version, updated_at
+                global_scale, {context_col}, lib_name, lib_version, format_version, updated_at
             FROM user_crypto
             """
         )

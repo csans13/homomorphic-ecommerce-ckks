@@ -24,7 +24,7 @@ paths:
                   $ref: "#/components/schemas/CatalogProduct"
   /activate:
     post:
-      summary: Activate — registrasi/aktivasi akun, konteks publik CKKS, dan saldo awal terenkripsi
+      summary: Activate: registrasi/aktivasi akun, konteks publik CKKS, dan saldo awal terenkripsi
       tags: [store]
       requestBody:
         required: true
@@ -47,7 +47,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
   /balance/{user_id}:
     get:
-      summary: CheckBalance — ambil ciphertext saldo terkini akun
+      summary: CheckBalance: ambil ciphertext saldo terkini akun
       tags: [store]
       parameters:
         - name: user_id
@@ -70,7 +70,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
   /topup:
     post:
-      summary: Topup — penjumlahan homomorfik nominal pengisian ke saldo akun
+      summary: Topup: penjumlahan homomorfik nominal pengisian ke saldo akun
       tags: [store]
       requestBody:
         required: true
@@ -99,7 +99,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
   /transact:
     post:
-      summary: Transact — evaluasi tagihan CKKS (Algoritma 1), pembaruan saldo, dan pencatatan riwayat atomik
+      summary: Transact: evaluasi tagihan CKKS (Algoritma 1), pembaruan saldo, dan pencatatan riwayat atomik
       tags: [store]
       requestBody:
         required: true
@@ -128,7 +128,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
   /transactions/{user_id}:
     get:
-      summary: GetTransact — ambil riwayat transaksi terenkripsi milik akun
+      summary: GetTransact: ambil riwayat transaksi terenkripsi milik akun
       tags: [store]
       parameters:
         - name: user_id

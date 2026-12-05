@@ -6,20 +6,26 @@ import type {
   CatalogDiscount,
   CatalogProduct,
   Exchange,
+  KeySlot,
   ProfileName,
   PublicKeyBundle,
 } from '@/api/types'
 
-const STORAGE_KEY = 'ckks.user_id'
+const USER_KEY = 'ckks.user_id'
+const expectedKey = (userId: string): string => `ckks.expected.${userId}`
 
 export interface BalanceView {
   ct: string
   raw: number
   rounded: number
+  version: number | null
+  updatedAt: string | null
 }
 
 export interface HistoryEntry {
   txId: string
+  seq: number | null
+  createdAt: string | null
   productName: string
   quantity: number
   discountCode: string | null
@@ -41,18 +47,30 @@ function round2(value: number): number {
 }
 
 export const useAccountStore = defineStore('account', () => {
-  const userId = ref(localStorage.getItem(STORAGE_KEY) ?? '')
+  const userId = ref(localStorage.getItem(USER_KEY) ?? '')
   const keys = ref<PublicKeyBundle | null>(null)
+  // Konteks rahasia yang disimpan client service, satu per user id
+  const keySlots = ref<KeySlot[]>([])
   const serverReady = ref(false)
   const balance = ref<BalanceView | null>(null)
   const catalog = ref<CatalogProduct[]>([])
   const history = ref<HistoryEntry[]>([])
   const lastExchange = ref<Exchange | null>(null)
+  const lastEvalMs = ref<Record<string, number> | null>(null)
+  // Plaintext ledger disimpan di browser, hanya utk ukur error CKKS
+  const expectedBalance = ref<number | null>(null)
   const loading = ref(false)
   const error = ref<string | null>(null)
   const status = ref<string | null>(null)
 
   const isActivated = computed(() => userId.value !== '' && keys.value !== null)
+  const hasLocalKeys = computed(() =>
+    keySlots.value.some((slot) => slot.user_id === userId.value),
+  )
+  const accuracyDelta = computed(() => {
+    if (!balance.value || expectedBalance.value === null) return null
+    return balance.value.rounded - expectedBalance.value
+  })
   const catalogByNumericId = computed(
     () => new Map(catalog.value.map((item) => [item.numeric_id, item])),
   )
@@ -65,17 +83,60 @@ export const useAccountStore = defineStore('account', () => {
   })
 
   function setUserId(id: string): void {
-    userId.value = id.trim()
-    localStorage.setItem(STORAGE_KEY, userId.value)
+    const next = id.trim()
+    if (next !== userId.value) {
+      // Ciphertext dan nilai hasil dekripsi hanya milik satu akun
+      balance.value = null
+      history.value = []
+      keys.value = null
+    }
+    userId.value = next
+    localStorage.setItem(USER_KEY, userId.value)
+    const stored = localStorage.getItem(expectedKey(userId.value))
+    expectedBalance.value = stored === null ? null : Number(stored)
+  }
+
+  function setExpected(value: number): void {
+    expectedBalance.value = round2(value)
+    localStorage.setItem(expectedKey(userId.value), String(expectedBalance.value))
   }
 
   function record(label: string, request: unknown, response: unknown): void {
     lastExchange.value = { label, request, response }
   }
 
-  async function applyBalance(ct: string): Promise<void> {
-    const raw = first(await client.decrypt(ct, 1))
-    balance.value = { ct, raw: raw === 0 ? 0 : raw, rounded: round2(raw) }
+  function applyBundle(bundle: PublicKeyBundle): void {
+    keys.value = bundle
+  }
+
+  async function refreshKeySlots(): Promise<void> {
+    try {
+      keySlots.value = await client.listKeySlots()
+    } catch (cause) {
+      error.value = failureMessage(cause)
+    }
+  }
+
+  async function applyBalance(
+    ct: string,
+    meta: { version?: number; updated_at?: string } = {},
+  ): Promise<void> {
+    const raw = first(await client.decrypt(ct, 1, userId.value))
+    balance.value = {
+      ct,
+      raw: raw === 0 ? 0 : raw,
+      rounded: round2(raw),
+      version: meta.version ?? null,
+      updatedAt: meta.updated_at ?? null,
+    }
+  }
+
+  function failureMessage(cause: unknown): string {
+    const text = message(cause)
+    if (text.startsWith('409')) {
+      return 'User ini sudah ada di server. Aktivasi ulang akan mengganti key dan mengembalikan saldo ke nol.'
+    }
+    return text
   }
 
   async function activate(id: string, profile: ProfileName): Promise<void> {
@@ -84,9 +145,10 @@ export const useAccountStore = defineStore('account', () => {
     status.value = null
     try {
       setUserId(id)
-      const bundle = await client.generateKeys(profile)
-      keys.value = bundle
-      const zeroCt = await client.encrypt([0])
+      const bundle = await client.generateKeys(profile, userId.value)
+      applyBundle(bundle)
+      await refreshKeySlots()
+      const zeroCt = await client.encrypt([0], userId.value)
       const request = {
         user_id: userId.value,
         profile: bundle.profile,
@@ -96,24 +158,82 @@ export const useAccountStore = defineStore('account', () => {
         public_context_b64: bundle.public_context_b64,
         balance_ct: zeroCt,
       }
-      let balanceCt = zeroCt
-      try {
-        const response = await server.activate(request)
-        record('POST /activate', request, response)
-        serverReady.value = response !== null
-        if (response) {
-          balanceCt = response.balance_ct
-        } else {
-          status.value = 'Keys generated, but the server activation endpoint is not implemented yet.'
-        }
-      } catch (cause) {
-        serverReady.value = false
-        record('POST /activate (failed)', request, message(cause))
-        status.value = `Keys generated locally. Server activation failed: ${message(cause)}`
+      const response = await server.activate(request)
+      record('POST /activate', request, response)
+      serverReady.value = response !== null
+      if (!response) {
+        status.value = 'Key sudah dibuat, tetapi endpoint aktivasi server tidak mengembalikan data.'
+      } else {
+        status.value = `Akun ${response.user_id} ${response.status ?? 'aktif'} (profil ${response.profile ?? bundle.profile}).`
       }
-      await applyBalance(balanceCt)
+      setExpected(0)
+      await applyBalance(response?.balance_ct ?? zeroCt)
     } catch (cause) {
-      error.value = message(cause)
+      error.value = failureMessage(cause)
+    } finally {
+      loading.value = false
+    }
+  }
+
+  // Pakai ulang keys yang sudah tersimpan di client service untuk user ini
+  async function loadExistingAccount(): Promise<void> {
+    if (!userId.value) {
+      error.value = 'Isi User ID terlebih dahulu.'
+      return
+    }
+    loading.value = true
+    error.value = null
+    status.value = null
+    try {
+      await refreshKeySlots()
+      if (!hasLocalKeys.value) {
+        error.value =
+          `Tidak ada key tersimpan untuk "${userId.value}" di client service ini. ` +
+          'Aktivasi akun dulu, atau impor secret bundle hasil ekspor.'
+        return
+      }
+      const bundle = await client.getPublicKeys(userId.value)
+      applyBundle(bundle)
+      await refreshBalance()
+      status.value = `Key tersimpan untuk ${userId.value} dimuat (profil ${bundle.profile}).`
+    } catch (cause) {
+      error.value = failureMessage(cause)
+    } finally {
+      loading.value = false
+    }
+  }
+
+  // Downlaod konteks secret user aktif untuk backup (bukti U02)
+  async function exportSecretBundle(): Promise<void> {
+    error.value = null
+    try {
+      const bundle = await client.exportKeys(userId.value)
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `${userId.value || 'client'}-secret-bundle.json`
+      link.click()
+      URL.revokeObjectURL(url)
+      status.value = `Secret bundle untuk ${userId.value} berhasil diekspor. Simpan dengan aman.`
+    } catch (cause) {
+      error.value = failureMessage(cause)
+    }
+  }
+
+  // Restore bundle rahasia hasil export ke slot user aktif
+  async function importSecretBundle(secretContextB64: string): Promise<void> {
+    loading.value = true
+    error.value = null
+    status.value = null
+    try {
+      const bundle = await client.importKeys(secretContextB64, userId.value)
+      applyBundle(bundle)
+      await refreshKeySlots()
+      await refreshBalance()
+      status.value = `Secret bundle untuk ${userId.value} berhasil diimpor (profil ${bundle.profile}).`
+    } catch (cause) {
+      error.value = failureMessage(cause)
     } finally {
       loading.value = false
     }
@@ -128,14 +248,12 @@ export const useAccountStore = defineStore('account', () => {
       record(`GET /balance/${userId.value}`, null, response)
       if (response) {
         serverReady.value = true
-        await applyBalance(response.balance_ct)
-      } else if (balance.value) {
-        status.value = 'Server returned no balance (endpoint not implemented); showing the last local value.'
+        await applyBalance(response.balance_ct, response)
       } else {
-        error.value = 'Server returned no balance.'
+        error.value = 'Server tidak mengembalikan balance.'
       }
     } catch (cause) {
-      error.value = message(cause)
+      error.value = failureMessage(cause)
     } finally {
       loading.value = false
     }
@@ -145,18 +263,18 @@ export const useAccountStore = defineStore('account', () => {
     loading.value = true
     error.value = null
     try {
-      const amountCt = await client.encrypt([amount])
+      const amountCt = await client.encrypt([amount], userId.value)
       const request = { user_id: userId.value, amount_ct: amountCt }
       const response = await server.topup(request)
       record('POST /topup', request, response)
-      if (!response) {
-        throw new Error('Topup endpoint returned no ciphertext (server not implemented yet).')
-      }
+      if (!response) throw new Error('Endpoint topup tidak mengembalikan ciphertext.')
       serverReady.value = true
-      await applyBalance(response.balance_ct)
-      status.value = `Topup of ${amount.toFixed(2)} applied.`
+      lastEvalMs.value = response.eval_timing_ms ?? null
+      await applyBalance(response.balance_ct, response)
+      if (expectedBalance.value !== null) setExpected(expectedBalance.value + amount)
+      status.value = `Topup sebesar ${amount.toFixed(2)} berhasil.`
     } catch (cause) {
-      error.value = message(cause)
+      error.value = failureMessage(cause)
     } finally {
       loading.value = false
     }
@@ -170,12 +288,11 @@ export const useAccountStore = defineStore('account', () => {
     loading.value = true
     error.value = null
     try {
-      const quantityCt = await client.encrypt([quantity])
-      const metaCt = await client.encrypt([
-        product.numeric_id,
-        quantity,
-        discount ? discount.numeric_id : 0,
-      ])
+      const quantityCt = await client.encrypt([quantity], userId.value)
+      const metaCt = await client.encrypt(
+        [product.numeric_id, quantity, discount ? discount.numeric_id : 0],
+        userId.value,
+      )
       const request = {
         user_id: userId.value,
         product_id: product.product_id,
@@ -185,16 +302,19 @@ export const useAccountStore = defineStore('account', () => {
       }
       const response = await server.transact(request)
       record('POST /transact', request, response)
-      if (!response) {
-        throw new Error('Transact endpoint returned no ciphertext (server not implemented yet).')
-      }
+      if (!response) throw new Error('Endpoint transact tidak mengembalikan ciphertext.')
       serverReady.value = true
-      const totalRaw = first(await client.decrypt(response.total_ct, 1))
+      lastEvalMs.value = response.eval_timing_ms ?? null
+      const totalRaw = first(await client.decrypt(response.total_ct, 1, userId.value))
       await applyBalance(response.balance_ct)
-      status.value = `Transaction ${response.tx_id} recorded.`
+      const reference =
+        product.unit_price * quantity * (1 - (discount?.percent ?? 0)) -
+        (discount?.amount ?? 0)
+      if (expectedBalance.value !== null) setExpected(expectedBalance.value - reference)
+      status.value = `Transaksi ${response.tx_id} tercatat.`
       return totalRaw
     } catch (cause) {
-      error.value = message(cause)
+      error.value = failureMessage(cause)
       return null
     } finally {
       loading.value = false
@@ -206,7 +326,7 @@ export const useAccountStore = defineStore('account', () => {
     try {
       catalog.value = await server.getCatalog()
     } catch (cause) {
-      error.value = message(cause)
+      error.value = failureMessage(cause)
     }
   }
 
@@ -220,14 +340,16 @@ export const useAccountStore = defineStore('account', () => {
       record(`GET /transactions/${userId.value}`, null, items)
       const entries: HistoryEntry[] = []
       for (const item of items) {
-        const meta = await client.decrypt(item.meta_ct, 3)
+        const meta = await client.decrypt(item.meta_ct, 3, userId.value)
         const product = catalogByNumericId.value.get(Math.round(meta[0] ?? 0))
         const discount = discountByNumericId.value.get(Math.round(meta[2] ?? 0))
-        const totalRaw = first(await client.decrypt(item.total_ct, 1))
+        const totalRaw = first(await client.decrypt(item.total_ct, 1, userId.value))
         entries.push({
           txId: item.tx_id,
-          productName: product?.name ?? 'unknown product',
-          quantity: Math.round((meta[1] ?? 0) * 100) / 100,
+          seq: item.user_seq ?? null,
+          createdAt: item.created_at ?? null,
+          productName: product?.name ?? 'produk tidak dikenal',
+          quantity: round2(meta[1] ?? 0),
           discountCode: discount?.code ?? null,
           totalRaw,
           metaCt: item.meta_ct,
@@ -235,9 +357,9 @@ export const useAccountStore = defineStore('account', () => {
         })
       }
       history.value = entries
-      if (items.length === 0) status.value = 'No transactions yet (or the endpoint is not implemented).'
+      if (items.length === 0) status.value = 'Belum ada transaksi.'
     } catch (cause) {
-      error.value = message(cause)
+      error.value = failureMessage(cause)
     } finally {
       loading.value = false
     }
@@ -246,21 +368,30 @@ export const useAccountStore = defineStore('account', () => {
   return {
     userId,
     keys,
+    keySlots,
     serverReady,
     balance,
     catalog,
     history,
     lastExchange,
+    lastEvalMs,
+    expectedBalance,
+    accuracyDelta,
     loading,
     error,
     status,
     isActivated,
+    hasLocalKeys,
     setUserId,
     activate,
+    loadExistingAccount,
+    exportSecretBundle,
+    importSecretBundle,
     refreshBalance,
     topup,
     transact,
     loadCatalog,
     loadHistory,
+    refreshKeySlots,
   }
 })

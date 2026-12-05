@@ -11,7 +11,20 @@ export interface PublicKeyBundle {
   public_context_b64: Ciphertext
 }
 
-/** POST /activate */
+// POST /keys/export: termasuk secret key, jadi tidak dikirim ke store server.
+export interface ExportBundle extends PublicKeyBundle {
+  user_id: string | null
+  secret_context_b64: Ciphertext
+}
+
+// GET /keys/list: 1 secret context per user_id di client service
+export interface KeySlot {
+  user_id: string
+  profile: ProfileName
+  poly_modulus_degree: number
+}
+
+// POST /activate
 export interface ActivationPayload {
   user_id: string
   profile: ProfileName
@@ -22,18 +35,32 @@ export interface ActivationPayload {
   balance_ct: Ciphertext
 }
 
+export interface ActivationResponse {
+  user_id: string
+  status?: string
+  profile?: string
+  balance_ct: Ciphertext
+  activated_at?: string
+}
+
 export interface BalanceResponse {
   user_id: string
   balance_ct: Ciphertext
+  version?: number
+  updated_at?: string
 }
 
-/** POST /topup */
+// POST /topup
 export interface TopupPayload {
   user_id: string
   amount_ct: Ciphertext
 }
 
-/** POST /transact */
+export interface TopupResponse extends BalanceResponse {
+  eval_timing_ms?: Record<string, number>
+}
+
+// POST /transact
 export interface TransactPayload {
   user_id: string
   product_id: string
@@ -46,12 +73,16 @@ export interface TransactResponse {
   tx_id: string
   total_ct: Ciphertext
   balance_ct: Ciphertext
+  user_seq?: number
+  eval_timing_ms?: Record<string, number>
 }
 
 export interface HistoryItem {
   tx_id: string
   meta_ct: Ciphertext
   total_ct: Ciphertext
+  user_seq?: number
+  created_at?: string
 }
 
 export interface CatalogDiscount {

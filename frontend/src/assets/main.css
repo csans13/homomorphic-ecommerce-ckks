@@ -121,8 +121,7 @@ button.secondary {
   overflow-wrap: anywhere;
 }
 .msg-error {
-  background: rgba(220, 80, 80, 0.12);
-  border: 1px solid rgba(220, 80, 80, 0.45);
+  color: red;
 }
 /* .msg-info {
 
