@@ -13,11 +13,9 @@ CREATE TABLE IF NOT EXISTS user_crypto (
   user_id TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
   profile TEXT NOT NULL,
   poly_modulus_degree INTEGER NOT NULL,
-  coeff_mod_bit_sizes TEXT NOT NULL, -- e.g. json_array(60,40,40,40,60)
+  coeff_mod_bit_sizes TEXT NOT NULL, -- e.g. [60, 40, 40, 60]
   global_scale REAL NOT NULL, -- Δ
-  params_blob BLOB NOT NULL, -- serialized public context
-  public_key_blob BLOB NOT NULL, -- pk
-  relin_key_blob BLOB NOT NULL, -- rk
+  params_blob BLOB NOT NULL, -- serialized TenSEAL public context (params + pk + rk, without secret key)
   lib_name TEXT NOT NULL, -- 'tenseal'
   lib_version TEXT NOT NULL,
   format_version INTEGER NOT NULL DEFAULT 1,
