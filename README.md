@@ -45,8 +45,7 @@ python -m venv .venv
 .venv/bin/uvicorn app.server.main:app --port 8000
 ``` -->
 
-Database SQLite dan data katalog dibuat otomatis saat server pertama kali dijalankan
-(`backend/data/app.db`). Untuk mengisi ulang katalog secara manual:
+Database SQLite dan data katalog dibuat otomatis saat server pertama kali dijalankan (`backend/data/app.db`). Untuk mengisi ulang katalog secara manual:
 
 ```bash
 uv run python scripts/seed.py
@@ -76,7 +75,7 @@ Setiap halaman menampilkan pratinjau ciphertext (Base64) di samping hasil dekrip
 
 Client service menyimpan 1 konteks rahasia per `user_id` di `data/ckks_keys/users/`, jadi 2 akun (misalnya untuk U03) punya pasangan kunci berbeda dan tidak saling menimpa.
 
-- Export secret bundle pada halaman Activate mengunduh konteks lengkap (termasuk secret key) sebagai JSON. Simpan offline; jangan pernah dikirim ke server toko.
+- Export secret bundle pada halaman Activate men-download konteks lengkap (termasuk secret key) sebagai JSON. Simpan offline; jangan pernah dikirim ke server toko.
 - "Import secret bundle" memulihkan file hasil export ke slot `user_id` yang sedang diisi.
 - Endpoint terkait: `POST /keys/export`, `POST /keys/import`, `GET /keys/list`; endpoint `generate`, `public`, `encrypt`, dan `decrypt` menerima `user_id` opsional. Tanpa `user_id`, client service memakai slot lama di `data/ckks_keys/secret_context.tenseal`.
 
@@ -92,8 +91,7 @@ Variabel di `backend/.env`:
 | `CKKS_KEY_STORE_PATH` | `data/ckks_keys` | Lokasi penyimpanan kunci client |
 | `CORS_ORIGINS` | `http://localhost:5173` | Origin frontend yang diizinkan |
 
-URL backend untuk frontend dapat diubah lewat `VITE_SERVER_URL` dan `VITE_CLIENT_URL`
-(default: `http://localhost:8000` dan `http://localhost:8001`).
+URL backend untuk frontend dapat diubah lewat `VITE_SERVER_URL` dan `VITE_CLIENT_URL` (default: `http://localhost:8000` dan `http://localhost:8001`).
 
 ## Dokumentasi API
 
@@ -107,8 +105,9 @@ cd backend && uv run pytest
 cd frontend && npm run type-check && npm run test:unit
 ```
 
-Uji profil B (N=16384, dua perkalian ciphertext) ada di `backend/tests/test_profile_b.py` dan ikut
-berjalan pada `uv run pytest`.
+Uji profil B (N=16384, dua perkalian ciphertext) ada di `backend/tests/test_profile_b.py` dan ikut berjalan pada `uv run pytest`.
+
+Penjelasan pengujian U01–U10 (test, command, verifikasi) ada di [`docs/pengujian.md`](docs/pengujian.md).
 
 ## Benchmark
 
@@ -134,5 +133,4 @@ Data mentah hasil pengukuran ada di `benchmarks/raw/`:
 | `crypto_N8192_2026-12-05.json` | keygen, enkripsi, evaluasi, dekripsi, serialisasi pada N=8192 |
 | `crypto_N16384_2026-12-05.json` | idem untuk N=16384 |
 
-Lingkungan pengukuran tercatat di field `environment` pada JSON (Linux x86_64, Python 3.14.4,
-TenSEAL 0.3.18).
+Lingkungan pengukuran tercatat di field `environment` pada JSON (Linux x86_64, Python 3.14.4, TenSEAL 0.3.18).
