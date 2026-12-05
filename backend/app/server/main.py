@@ -1,24 +1,57 @@
-# Store server (secret key tidak publik).
-# Placeholder sementara (agar http://localhost:8000/docs bisa render)
+"""CKKS Homomorphic Store Server (secret key tidak pernah dikirim atau disimpan di server).
 
-# Layanan:
-# - Activate: POST /activate
-# - CheckBalance: GET /balance/{user_id}
-# - Topup: POST /topup
-# - Transact: POST /transact
-# - GetTransact: GET /transactions/{user_id}
-# - GetCatalog: GET /catalog
+Layanan:
+- Activate:     POST /activate
+- CheckBalance: GET  /balance/{user_id}
+- Topup:        POST /topup
+- Transact:     POST /transact
+- GetTransact:  GET  /transactions/{user_id}
+- GetCatalog:   GET  /catalog
+- EvalMetrics:  GET  /metrics/eval
+"""
 
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from __future__ import annotations
 
+import json
 import os
+import sqlite3
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any
-from app.db import get_connection, init_db
+from uuid import uuid4
+
+import tenseal as ts
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StrictInt, StrictStr
+
+from app.db import get_connection, immediate_transaction, init_db
+from app.server.evaluate import (
+    EVAL_METRICS,
+    CryptoValidationError,
+    EvaluationError,
+    decode_base64_strict,
+    encode_base64,
+    evaluate_topup,
+    evaluate_transaction,
+    load_and_validate_public_context,
+    load_and_validate_vector,
+    serialize_server_public_context,
+)
 from scripts.seed import seed_catalog
+
+
+class StoreAPIError(Exception):
+    """Structured HTTP error matching `backend/CONTRACT.md`."""
+
+    def __init__(self, status_code: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+
 
 def _build_cors_origins() -> list[str]:
     default_origins = ["http://localhost:5173", "http://127.0.0.1:5173"]
@@ -28,6 +61,7 @@ def _build_cors_origins() -> list[str]:
         if origin and origin not in default_origins:
             default_origins.append(origin)
     return default_origins
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
@@ -41,6 +75,7 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         if count == 0:
             seed_catalog()
     yield
+
 
 app = FastAPI(
     title="CKKS Store Server",
@@ -57,7 +92,51 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Skema Pydantic
+
+def _error_response(status_code: int, code: str, message: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content={
+            "error": {
+                "code": code,
+                "message": message,
+            },
+            "detail": message,
+        },
+    )
+
+
+@app.exception_handler(StoreAPIError)
+async def handle_store_api_error(_: Request, exc: StoreAPIError) -> JSONResponse:
+    return _error_response(exc.status_code, exc.code, exc.message)
+
+
+@app.exception_handler(CryptoValidationError)
+async def handle_crypto_validation_error(_: Request, exc: CryptoValidationError) -> JSONResponse:
+    return _error_response(400, exc.code, exc.message)
+
+
+@app.exception_handler(EvaluationError)
+async def handle_evaluation_error(_: Request, exc: EvaluationError) -> JSONResponse:
+    return _error_response(400, exc.code, exc.message)
+
+
+@app.exception_handler(RequestValidationError)
+async def handle_request_validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+    """Override FastAPI default 422 -> HTTP 400 per `spek.pdf` §2.4 & U08."""
+    summaries: list[str] = []
+    for err in exc.errors():
+        loc = ".".join(str(part) for part in err.get("loc", ()))
+        msg = err.get("msg", "invalid value")
+        summaries.append(f"{loc}: {msg}" if loc else msg)
+    detail_msg = "; ".join(summaries) if summaries else "Invalid request payload."
+    return _error_response(400, "INVALID_PAYLOAD", detail_msg)
+
+
+# ---------------------------------------------------------------------------
+# Skema Pydantic (disesuaikan dengan `frontend/src/api/types.ts`)
+# ---------------------------------------------------------------------------
+
 
 class DiscountCodeOut(BaseModel):
     code: str
@@ -73,37 +152,458 @@ class CatalogProductOut(BaseModel):
     unit_price: int
     discount_codes: list[DiscountCodeOut]
 
+
+class ActivateRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    user_id: StrictStr
+    username: StrictStr | None = None
+    profile: StrictStr = "A"
+    poly_modulus_degree: StrictInt | None = None
+    coeff_mod_bit_sizes: list[StrictInt] | None = None
+    global_scale: int | float | None = None
+    public_context_b64: StrictStr = Field(
+        validation_alias=AliasChoices("public_context_b64", "params_b64")
+    )
+    balance_ct: StrictStr = Field(
+        validation_alias=AliasChoices("balance_ct", "initial_balance_ct")
+    )
+
+
+class ActivateResponse(BaseModel):
+    user_id: str
+    status: str
+    profile: str
+    balance_ct: str
+    activated_at: str
+
+
+class BalanceResponse(BaseModel):
+    user_id: str
+    balance_ct: str
+    version: int
+    updated_at: str
+
+
+class TopupRequest(BaseModel):
+    user_id: StrictStr
+    amount_ct: StrictStr
+
+
+class TopupResponse(BaseModel):
+    user_id: str
+    balance_ct: str
+    version: int
+    eval_timing_ms: dict[str, float]
+
+
+class TransactRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    user_id: StrictStr
+    product_id: StrictStr
+    discount_code: StrictStr | None = None
+    quantity_ct: StrictStr
+    meta_ct: StrictStr = Field(
+        validation_alias=AliasChoices("meta_ct", "metadata_ct")
+    )
+
+
+class TransactResponse(BaseModel):
+    tx_id: str
+    user_id: str
+    user_seq: int
+    total_ct: str
+    balance_ct: str
+    eval_timing_ms: dict[str, float]
+
+
+class TransactionHistoryItem(BaseModel):
+    tx_id: str
+    user_seq: int
+    meta_ct: str
+    total_ct: str
+    created_at: str
+
+
+class TransactionHistoryResponse(BaseModel):
+    user_id: str
+    transactions: list[TransactionHistoryItem]
+
+
+# ---------------------------------------------------------------------------
+# Internal Helpers
+# ---------------------------------------------------------------------------
+
+
+def _require_non_blank(value: str, field_name: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise StoreAPIError(400, "INVALID_PAYLOAD", f"Field '{field_name}' must not be blank.")
+    if cleaned != value:
+        raise StoreAPIError(
+            400,
+            "INVALID_PAYLOAD",
+            f"Field '{field_name}' must not contain leading or trailing whitespace.",
+        )
+    return cleaned
+
+
+def _fetch_active_user_bundle(conn: sqlite3.Connection, user_id: str) -> sqlite3.Row:
+    row = conn.execute(
+        """
+        SELECT
+            u.user_id,
+            u.status,
+            uc.profile,
+            uc.poly_modulus_degree,
+            uc.coeff_mod_bit_sizes,
+            uc.global_scale,
+            uc.params_blob,
+            b.balance_ct,
+            b.version,
+            b.updated_at
+        FROM users u
+        JOIN user_crypto uc ON uc.user_id = u.user_id
+        JOIN balances b ON b.user_id = u.user_id
+        WHERE u.user_id = ?
+        """,
+        (user_id,),
+    ).fetchone()
+    if row is None or row["status"] != "active":
+        raise StoreAPIError(404, "USER_NOT_FOUND", f"User '{user_id}' is not activated.")
+    return row
+
+
+# ---------------------------------------------------------------------------
 # Endpoints
+# ---------------------------------------------------------------------------
 
-@app.post("/activate", status_code=201, tags=["store"])
-def activate(payload: dict):
-    """Register `user_id`, store params/pk/rk, store encrypted zero balance."""
-    # TODO: validasi payload -> insert user, user_crypto, balance (1 transaksi)
-    return None
 
-@app.get("/balance/{user_id}", tags=["store"])
-def check_balance(user_id: str):
-    """Return `user_id`, `balance_ct`."""
-    # TODO: 404 kalau user unknown, else return ciphertext user (Base64)
-    return None
+@app.post("/activate", response_model=ActivateResponse, status_code=201, tags=["store"])
+def activate(payload: ActivateRequest) -> dict[str, Any]:
+    """Register or re-activate `user_id`, store public CKKS context, and store encrypted zero balance."""
+    user_id = _require_non_blank(payload.user_id, "user_id")
+    profile = _require_non_blank(payload.profile, "profile")
 
-@app.post("/topup", tags=["store"])
-def topup(payload: dict):
-    """Menambahkan ciphertext nominal pengisian ke ciphertext saldo."""
-    # TODO: load balance + params, homomorphic add, save new ciphertext
-    return None
+    if isinstance(payload.global_scale, bool):
+        raise StoreAPIError(400, "INVALID_PAYLOAD", "Field 'global_scale' must be numeric.")
 
-@app.post("/transact", tags=["store"])
-def transact(payload: dict):
-    """Hitung tagihan pada ciphertexts, kurangi saldo, catat history transaksi."""
-    # TODO: evaluate.py (Algoritma 1) -> atomic UPDATE balances + INSERT transactions
-    return None
+    ctx_bytes = decode_base64_strict(payload.public_context_b64, field_name="public_context_b64")
+    balance_bytes = decode_base64_strict(payload.balance_ct, field_name="balance_ct")
 
-@app.get("/transactions/{user_id}", tags=["store"])
-def get_transact(user_id: str):
-    """Return daftar history transaksi (`transaction_id`, `metadata_ct`, `total_bill_ct`)."""
-    # TODO: 404 if user unknown; else select transactions ordered by user_seq
-    return None
+    pub_ctx = load_and_validate_public_context(ctx_bytes)
+    _, balance_info = load_and_validate_vector(
+        pub_ctx,
+        balance_bytes,
+        field_name="balance_ct",
+        min_slots=1,
+    )
+
+    actual_poly_degree = balance_info.poly_modulus_degree
+    if payload.poly_modulus_degree is not None and payload.poly_modulus_degree != actual_poly_degree:
+        raise CryptoValidationError(
+            "INVALID_CRYPTO_ARTIFACT",
+            (
+                f"Declared poly_modulus_degree ({payload.poly_modulus_degree}) does not match "
+                f"serialized context/ciphertext ({actual_poly_degree})."
+            ),
+        )
+
+    coeff_bits = payload.coeff_mod_bit_sizes
+    if coeff_bits is not None:
+        if len(coeff_bits) < 3 or any(b <= 0 for b in coeff_bits):
+            raise StoreAPIError(
+                400,
+                "INVALID_PAYLOAD",
+                "coeff_mod_bit_sizes must contain at least 3 positive bit sizes.",
+            )
+        if balance_info.coeff_modulus_size > len(coeff_bits):
+            raise CryptoValidationError(
+                "INVALID_CRYPTO_ARTIFACT",
+                "Ciphertext coeff_modulus_size exceeds declared coeff_mod_bit_sizes length.",
+            )
+    else:
+        coeff_bits = [60] + [40] * max(1, balance_info.coeff_modulus_size - 1) + [60]
+
+    resolved_scale = (
+        float(payload.global_scale)
+        if payload.global_scale is not None
+        else float(pub_ctx.global_scale)
+    )
+    if resolved_scale <= 0:
+        raise StoreAPIError(400, "INVALID_PAYLOAD", "global_scale must be positive.")
+
+    stored_ctx_bytes = serialize_server_public_context(pub_ctx)
+
+    with immediate_transaction() as conn:
+        conn.execute(
+            """
+            INSERT INTO users (user_id, username, status)
+            VALUES (?, ?, 'active')
+            ON CONFLICT(user_id) DO UPDATE SET
+                username = COALESCE(excluded.username, users.username),
+                status = 'active',
+                activated_at = strftime('%FT%R:%fZ', 'now')
+            """,
+            (user_id, payload.username),
+        )
+        conn.execute(
+            """
+            INSERT INTO user_crypto (
+                user_id,
+                profile,
+                poly_modulus_degree,
+                coeff_mod_bit_sizes,
+                global_scale,
+                params_blob,
+                lib_name,
+                lib_version,
+                format_version
+            ) VALUES (?, ?, ?, ?, ?, ?, 'tenseal', ?, 1)
+            ON CONFLICT(user_id) DO UPDATE SET
+                profile = excluded.profile,
+                poly_modulus_degree = excluded.poly_modulus_degree,
+                coeff_mod_bit_sizes = excluded.coeff_mod_bit_sizes,
+                global_scale = excluded.global_scale,
+                params_blob = excluded.params_blob,
+                lib_name = excluded.lib_name,
+                lib_version = excluded.lib_version,
+                format_version = excluded.format_version,
+                updated_at = strftime('%FT%R:%fZ', 'now')
+            """,
+            (
+                user_id,
+                profile,
+                actual_poly_degree,
+                json.dumps(coeff_bits),
+                resolved_scale,
+                stored_ctx_bytes,
+                ts.__version__,
+            ),
+        )
+        conn.execute("DELETE FROM transactions WHERE user_id = ?", (user_id,))
+        conn.execute(
+            """
+            INSERT INTO balances (user_id, balance_ct, version, updated_transaction_id)
+            VALUES (?, ?, 0, NULL)
+            ON CONFLICT(user_id) DO UPDATE SET
+                balance_ct = excluded.balance_ct,
+                version = 0,
+                updated_transaction_id = NULL,
+                updated_at = strftime('%FT%R:%fZ', 'now')
+            """,
+            (user_id, balance_bytes),
+        )
+        activated_row = conn.execute(
+            "SELECT status, activated_at FROM users WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+
+    return {
+        "user_id": user_id,
+        "status": activated_row["status"],
+        "profile": profile,
+        "balance_ct": encode_base64(balance_bytes),
+        "activated_at": activated_row["activated_at"],
+    }
+
+
+@app.get("/balance/{user_id}", response_model=BalanceResponse, tags=["store"])
+def check_balance(user_id: str) -> dict[str, Any]:
+    """Return `user_id` and latest encrypted balance `balance_ct` (Base64)."""
+    cleaned_user_id = _require_non_blank(user_id, "user_id")
+    conn = get_connection()
+    try:
+        row = _fetch_active_user_bundle(conn, cleaned_user_id)
+    finally:
+        conn.close()
+
+    return {
+        "user_id": row["user_id"],
+        "balance_ct": encode_base64(bytes(row["balance_ct"])),
+        "version": int(row["version"]),
+        "updated_at": row["updated_at"],
+    }
+
+
+@app.post("/topup", response_model=TopupResponse, tags=["store"])
+def topup(payload: TopupRequest) -> dict[str, Any]:
+    """Menambahkan ciphertext nominal pengisian ke ciphertext saldo secara homomorfik."""
+    user_id = _require_non_blank(payload.user_id, "user_id")
+    amount_bytes = decode_base64_strict(payload.amount_ct, field_name="amount_ct")
+
+    with immediate_transaction() as conn:
+        user_row = _fetch_active_user_bundle(conn, user_id)
+        pub_ctx = load_and_validate_public_context(bytes(user_row["params_blob"]))
+        eval_res = evaluate_topup(
+            pub_ctx,
+            bytes(user_row["balance_ct"]),
+            amount_bytes,
+            expected_poly_modulus_degree=int(user_row["poly_modulus_degree"]),
+        )
+        new_version = int(user_row["version"]) + 1
+        conn.execute(
+            """
+            UPDATE balances
+            SET balance_ct = ?,
+                version = ?,
+                updated_at = strftime('%FT%R:%fZ', 'now')
+            WHERE user_id = ?
+            """,
+            (eval_res.new_balance_ct_bytes, new_version, user_id),
+        )
+
+    return {
+        "user_id": user_id,
+        "balance_ct": encode_base64(eval_res.new_balance_ct_bytes),
+        "version": new_version,
+        "eval_timing_ms": eval_res.timing_ms,
+    }
+
+
+@app.post("/transact", response_model=TransactResponse, tags=["store"])
+def transact(payload: TransactRequest) -> dict[str, Any]:
+    """Hitung tagihan pada ciphertexts (Algoritma 1), kurangi saldo, dan catat riwayat atomik."""
+    user_id = _require_non_blank(payload.user_id, "user_id")
+    product_id = _require_non_blank(payload.product_id, "product_id")
+    quantity_bytes = decode_base64_strict(payload.quantity_ct, field_name="quantity_ct")
+    metadata_bytes = decode_base64_strict(payload.meta_ct, field_name="meta_ct")
+
+    discount_code: str | None = None
+    if payload.discount_code is not None and payload.discount_code != "":
+        discount_code = _require_non_blank(payload.discount_code, "discount_code")
+
+    with immediate_transaction() as conn:
+        user_row = _fetch_active_user_bundle(conn, user_id)
+
+        product_row = conn.execute(
+            "SELECT product_id, unit_price FROM products WHERE product_id = ? AND active = 1",
+            (product_id,),
+        ).fetchone()
+        if product_row is None:
+            raise StoreAPIError(
+                400,
+                "PRODUCT_NOT_FOUND",
+                f"Product '{product_id}' does not exist or is inactive.",
+            )
+
+        discount_percent = 0.0
+        discount_amount = 0
+        if discount_code is not None:
+            discount_row = conn.execute(
+                "SELECT code, percent, amount FROM discounts WHERE code = ? AND active = 1",
+                (discount_code,),
+            ).fetchone()
+            if discount_row is None:
+                raise StoreAPIError(
+                    400,
+                    "DISCOUNT_NOT_FOUND",
+                    f"Discount code '{discount_code}' does not exist or is inactive.",
+                )
+            discount_percent = float(discount_row["percent"])
+            discount_amount = int(discount_row["amount"])
+
+        pub_ctx = load_and_validate_public_context(bytes(user_row["params_blob"]))
+        eval_res = evaluate_transaction(
+            pub_ctx,
+            bytes(user_row["balance_ct"]),
+            quantity_bytes,
+            metadata_bytes,
+            unit_price=int(product_row["unit_price"]),
+            discount_percent=discount_percent,
+            discount_amount=discount_amount,
+            expected_poly_modulus_degree=int(user_row["poly_modulus_degree"]),
+        )
+
+        seq_row = conn.execute(
+            "SELECT COALESCE(MAX(user_seq), 0) + 1 AS next_seq FROM transactions WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+        user_seq = int(seq_row["next_seq"])
+        tx_id = f"tx-{user_id}-{user_seq:04d}-{uuid4().hex[:8]}"
+        new_version = int(user_row["version"]) + 1
+
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                transaction_id,
+                user_id,
+                user_seq,
+                metadata_ct,
+                total_bill_ct,
+                balance_after_ct
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                tx_id,
+                user_id,
+                user_seq,
+                metadata_bytes,
+                eval_res.total_bill_ct_bytes,
+                eval_res.new_balance_ct_bytes,
+            ),
+        )
+        conn.execute(
+            """
+            UPDATE balances
+            SET balance_ct = ?,
+                version = ?,
+                updated_transaction_id = ?,
+                updated_at = strftime('%FT%R:%fZ', 'now')
+            WHERE user_id = ?
+            """,
+            (eval_res.new_balance_ct_bytes, new_version, tx_id, user_id),
+        )
+
+    return {
+        "tx_id": tx_id,
+        "user_id": user_id,
+        "user_seq": user_seq,
+        "total_ct": encode_base64(eval_res.total_bill_ct_bytes),
+        "balance_ct": encode_base64(eval_res.new_balance_ct_bytes),
+        "eval_timing_ms": eval_res.timing_ms,
+    }
+
+
+@app.get("/transactions/{user_id}", response_model=TransactionHistoryResponse, tags=["store"])
+def get_transact(user_id: str) -> dict[str, Any]:
+    """Return daftar riwayat transaksi (`tx_id`, `meta_ct`, `total_ct`) terurut `user_seq`."""
+    cleaned_user_id = _require_non_blank(user_id, "user_id")
+    conn = get_connection()
+    try:
+        _fetch_active_user_bundle(conn, cleaned_user_id)
+        tx_rows = conn.execute(
+            """
+            SELECT
+                transaction_id,
+                user_seq,
+                metadata_ct,
+                total_bill_ct,
+                created_at
+            FROM transactions
+            WHERE user_id = ?
+            ORDER BY user_seq ASC
+            """,
+            (cleaned_user_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    return {
+        "user_id": cleaned_user_id,
+        "transactions": [
+            {
+                "tx_id": row["transaction_id"],
+                "user_seq": int(row["user_seq"]),
+                "meta_ct": encode_base64(bytes(row["metadata_ct"])),
+                "total_ct": encode_base64(bytes(row["total_bill_ct"])),
+                "created_at": row["created_at"],
+            }
+            for row in tx_rows
+        ],
+    }
+
 
 @app.get("/catalog", response_model=list[CatalogProductOut], tags=["catalog"])
 def get_catalog() -> list[dict[str, Any]]:
@@ -149,3 +649,16 @@ def get_catalog() -> list[dict[str, Any]]:
         }
         for p in product_rows
     ]
+
+
+@app.get("/metrics/eval", tags=["metrics"])
+def get_eval_metrics() -> dict[str, Any]:
+    """Return server-side homomorphic Add/Sub/Mult timing statistics (median & nearest-rank P95)."""
+    return EVAL_METRICS.summary()
+
+
+@app.post("/metrics/eval/reset", tags=["metrics"])
+def reset_eval_metrics() -> dict[str, str]:
+    """Reset in-memory server evaluation timing samples before a benchmark run."""
+    EVAL_METRICS.reset()
+    return {"status": "reset"}
