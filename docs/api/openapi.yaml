@@ -1,0 +1,274 @@
+openapi: 3.1.0
+info:
+  title: CKKS Homomorphic Store Server API
+  version: 0.1.0
+  description: >
+    HTTP REST API layanan toko daring berbasis skema FHE Cheon-Kim-Kim-Song (CKKS)
+    menggunakan TenSEAL. Seluruh nilai sensitif dipertukarkan sebagai Base64 ciphertext.
+servers:
+  - url: http://localhost:8000
+    description: Local Store Server
+paths:
+  /catalog:
+    get:
+      summary: Ambil katalog produk aktif dan daftar kode diskon aktif
+      tags: [catalog]
+      responses:
+        "200":
+          description: Daftar produk beserta kode diskon
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/CatalogProduct"
+  /activate:
+    post:
+      summary: Activate — registrasi/aktivasi akun, konteks publik CKKS, dan saldo awal terenkripsi
+      tags: [store]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ActivateRequest"
+      responses:
+        "201":
+          description: Akun berhasil diaktifkan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActivateResponse"
+        "400":
+          description: Payload, Base64, parameter, atau konteks kriptografi tidak valid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /balance/{user_id}:
+    get:
+      summary: CheckBalance — ambil ciphertext saldo terkini akun
+      tags: [store]
+      parameters:
+        - name: user_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Ciphertext saldo akun
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BalanceResponse"
+        "404":
+          description: Akun belum diaktifkan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /topup:
+    post:
+      summary: Topup — penjumlahan homomorfik nominal pengisian ke saldo akun
+      tags: [store]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TopupRequest"
+      responses:
+        "200":
+          description: Saldo terenkripsi setelah topup
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TopupResponse"
+        "400":
+          description: Payload atau ciphertext tidak valid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Akun belum diaktifkan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /transact:
+    post:
+      summary: Transact — evaluasi tagihan CKKS (Algoritma 1), pembaruan saldo, dan pencatatan riwayat atomik
+      tags: [store]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TransactRequest"
+      responses:
+        "200":
+          description: Transaksi berhasil dievaluasi dan disimpan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransactResponse"
+        "400":
+          description: Payload, produk/diskon, atau ciphertext tidak valid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Akun belum diaktifkan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /transactions/{user_id}:
+    get:
+      summary: GetTransact — ambil riwayat transaksi terenkripsi milik akun
+      tags: [store]
+      parameters:
+        - name: user_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Daftar riwayat transaksi
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransactionListResponse"
+        "404":
+          description: Akun belum diaktifkan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /metrics/eval:
+    get:
+      summary: Statistik latensi evaluasi homomorfik server (median & P95)
+      tags: [metrics]
+      responses:
+        "200":
+          description: Ringkasan waktu evaluasi server dalam milidetik
+components:
+  schemas:
+    DiscountItem:
+      type: object
+      required: [code, numeric_id, percent, amount]
+      properties:
+        code: { type: string }
+        numeric_id: { type: integer }
+        percent: { type: number }
+        amount: { type: integer }
+    CatalogProduct:
+      type: object
+      required: [product_id, numeric_id, name, unit_price, discount_codes]
+      properties:
+        product_id: { type: string }
+        numeric_id: { type: integer }
+        name: { type: string }
+        unit_price: { type: integer }
+        discount_codes:
+          type: array
+          items:
+            $ref: "#/components/schemas/DiscountItem"
+    ActivateRequest:
+      type: object
+      required: [user_id, public_context_b64, balance_ct]
+      properties:
+        user_id: { type: string }
+        username: { type: ["string", "null"] }
+        profile: { type: string, default: "A" }
+        poly_modulus_degree: { type: integer, default: 8192 }
+        coeff_mod_bit_sizes:
+          type: array
+          items: { type: integer }
+          default: [60, 40, 40, 60]
+        global_scale: { type: number, default: 1099511627776.0 }
+        public_context_b64: { type: string }
+        balance_ct: { type: string }
+    ActivateResponse:
+      type: object
+      required: [user_id, status, profile, balance_ct, activated_at]
+      properties:
+        user_id: { type: string }
+        status: { type: string }
+        profile: { type: string }
+        balance_ct: { type: string }
+        activated_at: { type: string }
+    BalanceResponse:
+      type: object
+      required: [user_id, balance_ct, version, updated_at]
+      properties:
+        user_id: { type: string }
+        balance_ct: { type: string }
+        version: { type: integer }
+        updated_at: { type: string }
+    TopupRequest:
+      type: object
+      required: [user_id, amount_ct]
+      properties:
+        user_id: { type: string }
+        amount_ct: { type: string }
+    TopupResponse:
+      type: object
+      required: [user_id, balance_ct, version, eval_timing_ms]
+      properties:
+        user_id: { type: string }
+        balance_ct: { type: string }
+        version: { type: integer }
+        eval_timing_ms: { type: object }
+    TransactRequest:
+      type: object
+      required: [user_id, product_id, quantity_ct, meta_ct]
+      properties:
+        user_id: { type: string }
+        product_id: { type: string }
+        discount_code: { type: ["string", "null"] }
+        quantity_ct: { type: string }
+        meta_ct: { type: string }
+    TransactResponse:
+      type: object
+      required: [tx_id, user_id, user_seq, total_ct, balance_ct, eval_timing_ms]
+      properties:
+        tx_id: { type: string }
+        user_id: { type: string }
+        user_seq: { type: integer }
+        total_ct: { type: string }
+        balance_ct: { type: string }
+        eval_timing_ms: { type: object }
+    TransactionItem:
+      type: object
+      required: [tx_id, user_seq, meta_ct, total_ct, created_at]
+      properties:
+        tx_id: { type: string }
+        user_seq: { type: integer }
+        meta_ct: { type: string }
+        total_ct: { type: string }
+        created_at: { type: string }
+    TransactionListResponse:
+      type: object
+      required: [user_id, transactions]
+      properties:
+        user_id: { type: string }
+        transactions:
+          type: array
+          items:
+            $ref: "#/components/schemas/TransactionItem"
+    ErrorResponse:
+      type: object
+      required: [error, detail]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+        detail: { type: string }
