@@ -106,3 +106,33 @@ URL backend untuk frontend dapat diubah lewat `VITE_SERVER_URL` dan `VITE_CLIENT
 cd backend && uv run pytest
 cd frontend && npm run type-check && npm run test:unit
 ```
+
+Uji profil B (N=16384, dua perkalian ciphertext) ada di `backend/tests/test_profile_b.py` dan ikut
+berjalan pada `uv run pytest`.
+
+## Benchmark
+
+```bash
+cd backend
+
+# Evaluasi server end-to-end, profil A dan B (5 pemanasan, 30 sampel, median + P95)
+uv run python scripts/bench_server.py --profiles A B --warmup 5 --iterations 30 \
+  --json-out ../benchmarks/raw/server_eval.json
+
+# Operasi client (keygen, enkripsi, evaluasi, dekripsi) untuk tiap N
+uv run python scripts/bench_crypto.py --items 10 --iterations 25 --poly-modulus-degree 8192 \
+  --json-out ../benchmarks/raw/crypto_N8192.json
+uv run python scripts/bench_crypto.py --items 10 --iterations 25 --poly-modulus-degree 16384 \
+  --json-out ../benchmarks/raw/crypto_N16384.json
+```
+
+Data mentah hasil pengukuran ada di `benchmarks/raw/`:
+
+| Berkas | Isi |
+|---|---|
+| `server_eval_2026-12-05.json` | profil A & B: latency topup/transact (median, P95, sampel per run), metrik evaluasi per operasi, ukuran artifact |
+| `crypto_N8192_2026-12-05.json` | keygen, enkripsi, evaluasi, dekripsi, serialisasi pada N=8192 |
+| `crypto_N16384_2026-12-05.json` | idem untuk N=16384 |
+
+Lingkungan pengukuran tercatat di field `environment` pada JSON (Linux x86_64, Python 3.14.4,
+TenSEAL 0.3.18).

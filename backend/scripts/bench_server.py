@@ -153,6 +153,9 @@ def run_profile_benchmark(
             "end_to_end": {
                 "topup_ms": summarize_samples_ms(e2e_topup_ms),
                 "transact_ms": summarize_samples_ms(e2e_transact_ms),
+                # Sampel mentah per run (setelah pemanasan), untuk lampiran laporan.
+                "topup_samples_ms": [round(value, 3) for value in e2e_topup_ms],
+                "transact_samples_ms": [round(value, 3) for value in e2e_transact_ms],
             },
             "artifact_sizes": {
                 "public_context": {

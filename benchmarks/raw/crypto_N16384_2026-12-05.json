@@ -1,0 +1,69 @@
+{
+  "backend": "tenseal-ckks",
+  "poly_modulus_degree": 16384,
+  "num_items_in_cart": 10,
+  "ciphertext_bytes": 262291,
+  "sample_decrypted_total": 34095.25,
+  "benchmarks": [
+    {
+      "operation": "keygen_and_context",
+      "iterations": 5,
+      "mean_ms": 505.5231,
+      "median_ms": 492.9699,
+      "p95_ms": 559.7786,
+      "min_ms": 487.402,
+      "max_ms": 559.7786,
+      "ops_per_sec": 1.98
+    },
+    {
+      "operation": "encrypt_cart_items",
+      "iterations": 25,
+      "mean_ms": 116.4304,
+      "median_ms": 115.3949,
+      "p95_ms": 120.8664,
+      "min_ms": 114.6229,
+      "max_ms": 125.3759,
+      "ops_per_sec": 8.59
+    },
+    {
+      "operation": "homomorphic_cart_subtotal",
+      "iterations": 25,
+      "mean_ms": 1.6905,
+      "median_ms": 1.6867,
+      "p95_ms": 1.7014,
+      "min_ms": 1.6777,
+      "max_ms": 1.773,
+      "ops_per_sec": 591.53
+    },
+    {
+      "operation": "apply_discount_and_tax",
+      "iterations": 25,
+      "mean_ms": 3.7472,
+      "median_ms": 3.7481,
+      "p95_ms": 3.8538,
+      "min_ms": 3.6665,
+      "max_ms": 3.8793,
+      "ops_per_sec": 266.86
+    },
+    {
+      "operation": "decrypt_final_total",
+      "iterations": 25,
+      "mean_ms": 0.9623,
+      "median_ms": 0.9578,
+      "p95_ms": 0.9881,
+      "min_ms": 0.9526,
+      "max_ms": 0.996,
+      "ops_per_sec": 1039.13
+    },
+    {
+      "operation": "serialize_ciphertext",
+      "iterations": 25,
+      "mean_ms": 0.5772,
+      "median_ms": 0.5767,
+      "p95_ms": 0.6056,
+      "min_ms": 0.5675,
+      "max_ms": 0.6062,
+      "ops_per_sec": 1732.43
+    }
+  ]
+}
