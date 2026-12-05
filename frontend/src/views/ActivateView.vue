@@ -94,10 +94,10 @@ async function onImportFile(event: Event): Promise<void> {
     <CiphertextPreview label="public context (params + pk + rk)" :ct="store.keys.public_context_b64" />
     <div class="row" style="margin-top: 0.6rem">
       <button class="secondary" type="button" :disabled="!store.hasLocalKeys" @click="store.exportSecretBundle()">
-        Ekspor secret bundle untuk {{ store.userId }}
+        Export secret bundle untuk {{ store.userId }}
       </button>
       <button class="secondary" type="button" :disabled="store.loading" @click="fileInput?.click()">
-        Impor secret bundle
+        Import secret bundle
       </button>
       <input
         ref="fileInput"
@@ -107,7 +107,7 @@ async function onImportFile(event: Event): Promise<void> {
         @change="onImportFile"
       />
       <span class="muted">
-        Ekspor/impor berlaku untuk user aktif ({{ store.userId }}); file hasil ekspor memuat
+        Export/import berlaku untuk user aktif ({{ store.userId }}); file hasil export memuat
         secret key, jadi simpan offline dan jangan pernah dikirim ke server toko.
       </span>
     </div>

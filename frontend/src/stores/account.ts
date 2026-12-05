@@ -189,7 +189,7 @@ export const useAccountStore = defineStore('account', () => {
       if (!hasLocalKeys.value) {
         error.value =
           `Tidak ada key tersimpan untuk "${userId.value}" di client service ini. ` +
-          'Aktivasi akun dulu, atau impor secret bundle hasil ekspor.'
+          'Aktivasi akun dulu, atau import secret bundle hasil export.'
         return
       }
       const bundle = await client.getPublicKeys(userId.value)
@@ -215,7 +215,7 @@ export const useAccountStore = defineStore('account', () => {
       link.download = `${userId.value || 'client'}-secret-bundle.json`
       link.click()
       URL.revokeObjectURL(url)
-      status.value = `Secret bundle untuk ${userId.value} berhasil diekspor. Simpan dengan aman.`
+      status.value = `Secret bundle untuk ${userId.value} berhasil diexport. Simpan dengan aman.`
     } catch (cause) {
       error.value = failureMessage(cause)
     }
@@ -231,7 +231,7 @@ export const useAccountStore = defineStore('account', () => {
       applyBundle(bundle)
       await refreshKeySlots()
       await refreshBalance()
-      status.value = `Secret bundle untuk ${userId.value} berhasil diimpor (profil ${bundle.profile}).`
+      status.value = `Secret bundle untuk ${userId.value} berhasil diimport (profil ${bundle.profile}).`
     } catch (cause) {
       error.value = failureMessage(cause)
     } finally {
