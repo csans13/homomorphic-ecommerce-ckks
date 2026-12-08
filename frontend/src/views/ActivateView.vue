@@ -19,7 +19,7 @@ async function submit(): Promise<void> {
 }
 
 async function loadExisting(): Promise<void> {
-  if (!store.userId && userId.value) store.setUserId(userId.value)
+  store.setUserId(userId.value)
   await store.loadExistingAccount()
 }
 
