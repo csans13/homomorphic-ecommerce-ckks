@@ -1,0 +1,517 @@
+openapi: 3.1.0
+info:
+  title: CKKS Store Client
+  description: Client-side key management, encryption, and decryption for CKKS.
+  version: 0.1.0
+paths:
+  /keys/generate:
+    post:
+      tags:
+      - keys
+      summary: Generate Keys
+      operationId: generate_keys_keys_generate_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KeyGenConfig'
+              default: {}
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicKeyBundle'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /keys/generate/jobs:
+    post:
+      tags:
+      - keys
+      summary: Start Key Generation Job
+      operationId: start_key_generation_job_keys_generate_jobs_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KeyGenConfig'
+        required: true
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KeyGenerationJob'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /keys/generate/jobs/{job_id}:
+    get:
+      tags:
+      - keys
+      summary: Get Key Generation Job
+      operationId: get_key_generation_job_keys_generate_jobs__job_id__get
+      parameters:
+      - name: job_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Job Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KeyGenerationJob'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /keys/public:
+    get:
+      tags:
+      - keys
+      summary: Get Public Keys
+      operationId: get_public_keys_keys_public_get
+      parameters:
+      - name: user_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: User Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicKeyBundle'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /keys/list:
+    get:
+      tags:
+      - keys
+      summary: List Key Slots
+      description: Users whose secret context this client service currently stores.
+      operationId: list_key_slots_keys_list_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/KeySlotInfo'
+                type: array
+                title: Response List Key Slots Keys List Get
+  /keys/export:
+    post:
+      tags:
+      - keys
+      summary: Export Keys
+      description: Export the full context (including the secret key) for backup or
+        transfer.
+      operationId: export_keys_keys_export_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExportRequest'
+              default: {}
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExportResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /keys/import:
+    post:
+      tags:
+      - keys
+      summary: Import Keys
+      description: Replace the secret context of a user slot with an exported one.
+      operationId: import_keys_keys_import_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ImportRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicKeyBundle'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /encrypt:
+    post:
+      tags:
+      - crypto
+      summary: Encrypt Transaction Data
+      operationId: encrypt_transaction_data_encrypt_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EncryptRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EncryptResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /decrypt:
+    post:
+      tags:
+      - crypto
+      summary: Decrypt Transaction Result
+      operationId: decrypt_transaction_result_decrypt_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecryptRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DecryptResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+components:
+  schemas:
+    CKKSProfileName:
+      type: string
+      enum:
+      - A
+      - B
+      title: CKKSProfileName
+    DecryptRequest:
+      properties:
+        ciphertext_b64:
+          type: string
+          title: Ciphertext B64
+        expected_length:
+          anyOf:
+          - type: integer
+            minimum: 0.0
+          - type: 'null'
+          title: Expected Length
+        user_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: User Id
+      type: object
+      required:
+      - ciphertext_b64
+      title: DecryptRequest
+    DecryptResponse:
+      properties:
+        values:
+          items:
+            type: number
+          type: array
+          title: Values
+        raw_values:
+          items:
+            type: number
+          type: array
+          title: Raw Values
+      type: object
+      required:
+      - values
+      - raw_values
+      title: DecryptResponse
+    EncryptRequest:
+      properties:
+        values:
+          items:
+            type: number
+          type: array
+          minItems: 1
+          title: Values
+        user_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: User Id
+      type: object
+      required:
+      - values
+      title: EncryptRequest
+    EncryptResponse:
+      properties:
+        ciphertext_b64:
+          type: string
+          title: Ciphertext B64
+      type: object
+      required:
+      - ciphertext_b64
+      title: EncryptResponse
+    ExportRequest:
+      properties:
+        user_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: User Id
+      type: object
+      title: ExportRequest
+    ExportResponse:
+      properties:
+        profile:
+          $ref: '#/components/schemas/CKKSProfileName'
+        poly_modulus_degree:
+          type: integer
+          title: Poly Modulus Degree
+        coeff_mod_bit_sizes:
+          items:
+            type: integer
+          type: array
+          title: Coeff Mod Bit Sizes
+        global_scale:
+          type: number
+          title: Global Scale
+        fallback_used:
+          type: boolean
+          title: Fallback Used
+        public_context_b64:
+          type: string
+          title: Public Context B64
+        user_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: User Id
+        secret_context_b64:
+          type: string
+          title: Secret Context B64
+      type: object
+      required:
+      - profile
+      - poly_modulus_degree
+      - coeff_mod_bit_sizes
+      - global_scale
+      - fallback_used
+      - public_context_b64
+      - secret_context_b64
+      title: ExportResponse
+      description: Secret context for backup/transfer. Only the client service ever
+        sees it.
+    HTTPValidationError:
+      properties:
+        detail:
+          items:
+            $ref: '#/components/schemas/ValidationError'
+          type: array
+          title: Detail
+      type: object
+      title: HTTPValidationError
+    ImportRequest:
+      properties:
+        user_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: User Id
+        profile:
+          anyOf:
+          - $ref: '#/components/schemas/CKKSProfileName'
+          - type: 'null'
+        secret_context_b64:
+          type: string
+          title: Secret Context B64
+      type: object
+      required:
+      - secret_context_b64
+      title: ImportRequest
+    KeyGenConfig:
+      properties:
+        user_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: User Id
+        profile:
+          anyOf:
+          - $ref: '#/components/schemas/CKKSProfileName'
+          - type: 'null'
+        poly_modulus_degree:
+          anyOf:
+          - type: integer
+            exclusiveMinimum: 0.0
+          - type: 'null'
+          title: Poly Modulus Degree
+        coeff_mod_bit_sizes:
+          anyOf:
+          - items:
+              type: integer
+            type: array
+          - type: 'null'
+          title: Coeff Mod Bit Sizes
+        global_scale:
+          anyOf:
+          - type: number
+            exclusiveMinimum: 0.0
+          - type: 'null'
+          title: Global Scale
+      type: object
+      title: KeyGenConfig
+    KeyGenerationJob:
+      properties:
+        job_id:
+          type: string
+          title: Job Id
+        status:
+          type: string
+          enum:
+          - queued
+          - running
+          - completed
+          - failed
+          title: Status
+        stage:
+          type: string
+          title: Stage
+        detail:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Detail
+        bundle:
+          anyOf:
+          - $ref: '#/components/schemas/PublicKeyBundle'
+          - type: 'null'
+      type: object
+      required:
+      - job_id
+      - status
+      - stage
+      title: KeyGenerationJob
+    KeySlotInfo:
+      properties:
+        user_id:
+          type: string
+          title: User Id
+        profile:
+          $ref: '#/components/schemas/CKKSProfileName'
+        poly_modulus_degree:
+          type: integer
+          title: Poly Modulus Degree
+      type: object
+      required:
+      - user_id
+      - profile
+      - poly_modulus_degree
+      title: KeySlotInfo
+    PublicKeyBundle:
+      properties:
+        profile:
+          $ref: '#/components/schemas/CKKSProfileName'
+        poly_modulus_degree:
+          type: integer
+          title: Poly Modulus Degree
+        coeff_mod_bit_sizes:
+          items:
+            type: integer
+          type: array
+          title: Coeff Mod Bit Sizes
+        global_scale:
+          type: number
+          title: Global Scale
+        fallback_used:
+          type: boolean
+          title: Fallback Used
+        public_context_b64:
+          type: string
+          title: Public Context B64
+      type: object
+      required:
+      - profile
+      - poly_modulus_degree
+      - coeff_mod_bit_sizes
+      - global_scale
+      - fallback_used
+      - public_context_b64
+      title: PublicKeyBundle
+    ValidationError:
+      properties:
+        loc:
+          items:
+            anyOf:
+            - type: string
+            - type: integer
+          type: array
+          title: Location
+        msg:
+          type: string
+          title: Message
+        type:
+          type: string
+          title: Error Type
+        input:
+          title: Input
+        ctx:
+          type: object
+          title: Context
+      type: object
+      required:
+      - loc
+      - msg
+      - type
+      title: ValidationError
+servers:
+- url: http://localhost:8001
+  description: Local Client Crypto Service

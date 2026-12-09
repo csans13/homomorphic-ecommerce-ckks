@@ -1,17 +1,14 @@
-"""CKKS Homomorphic Store Server (secret key tidak pernah dikirim atau disimpan di server).
+# CKKS Homomorphic Store Server (secret key tidak pernah dikirim atau disimpan di server).
 
-Layanan:
-- Activate:     POST /activate
-- CheckBalance: GET  /balance/{user_id}
-- Topup:        POST /topup
-- Multiply:     POST /multiply
-- Transact:     POST /transact
-- GetTransact:  GET  /transactions/{user_id}
-- GetCatalog:   GET  /catalog
-- EvalMetrics:  GET  /metrics/eval
-"""
-
-from __future__ import annotations
+# Layanan:
+# - Activate:     POST /activate
+# - CheckBalance: GET  /balance/{user_id}
+# - Topup:        POST /topup
+# - Multiply:     POST /multiply
+# - Transact:     POST /transact
+# - GetTransact:  GET  /transactions/{user_id}
+# - GetCatalog:   GET  /catalog
+# - EvalMetrics:  GET  /metrics/eval
 
 import json
 import os

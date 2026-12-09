@@ -95,8 +95,12 @@ URL backend untuk frontend dapat diubah lewat `VITE_SERVER_URL` dan `VITE_CLIENT
 
 ## Dokumentasi API
 
+`https://csans13.github.io/homomorphic-ecommerce-ckks/`
+
 - Swagger UI server: `http://localhost:8000/docs`
 - Swagger UI client service: `http://localhost:8001/docs`
+
+OpenAPI contract ada di [`docs/api/openapi.yaml`](docs/api/openapi.yaml) (server) dan [`docs/api/client.openapi.yaml`](docs/api/client.openapi.yaml) (client service). Halaman hosting [`docs/index.html`](docs/index.html) dan [`docs/client.html`](docs/client.html) memuat Swagger UI dari CDN.
 
 ## Pengujian
 

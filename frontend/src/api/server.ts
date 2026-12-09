@@ -13,7 +13,7 @@ import type {
   TransactResponse,
 } from './types'
 
-/** Store server (public artifacts + ciphertexts only). */
+/** Store server (public artifacts & ciphertext saja). */
 
 type Raw = Record<string, unknown>
 

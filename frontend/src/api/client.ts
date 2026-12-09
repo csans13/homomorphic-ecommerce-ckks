@@ -8,7 +8,7 @@ import type {
   PublicKeyBundle,
 } from './types'
 
-/** Local client service (holds the secret keys). */
+// Local client service (tempat secret keys).
 
 export async function generateKeys(
   profile: ProfileName,

@@ -1,10 +1,5 @@
-"""U02/U03 evidence at the client-service level: per-user key slots and secret-key export/import.
-
-These tests run the client crypto service in-process against a temporary key
-directory, so they never touch `backend/data/ckks_keys`.
-"""
-
-from __future__ import annotations
+# Bukti U02/U03 pada client-service
+# key slots per pengguna dan export/import secret key
 
 import base64
 import math

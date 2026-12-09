@@ -2,8 +2,6 @@
 # Dipisah dari `test_server_p3.py` supaya profil B (N=16384, depth 5) agar lebih jelas,
 # Nominal mengikuti contoh pada spesifikasi (harga satuan 12500, kuantitas 2, diskon 10% + 500)
 
-from __future__ import annotations
-
 import base64
 import math
 from pathlib import Path

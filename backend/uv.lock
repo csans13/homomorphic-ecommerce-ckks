@@ -49,6 +49,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "fastapi", extra = ["standard"] },
     { name = "python-dotenv" },
+    { name = "pyyaml" },
     { name = "tenseal" },
 ]
 
@@ -61,6 +62,7 @@ dev = [
 requires-dist = [
     { name = "fastapi", extras = ["standard"], specifier = ">=0.165.0" },
     { name = "python-dotenv", specifier = ">=1.2.4" },
+    { name = "pyyaml", specifier = ">=6.0" },
     { name = "tenseal", specifier = ">=0.3.18" },
 ]
 

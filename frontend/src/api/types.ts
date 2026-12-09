@@ -1,7 +1,7 @@
 export type Ciphertext = string
 export type ProfileName = 'A' | 'B'
 
-/** POST /keys/generate, GET /keys/public */
+// POST /keys/generate, GET /keys/public
 export interface PublicKeyBundle {
   profile: ProfileName
   poly_modulus_degree: number

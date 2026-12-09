@@ -3,11 +3,20 @@ info:
   title: CKKS Homomorphic Store Server API
   version: 0.1.0
   description: >
-    HTTP REST API layanan toko daring berbasis skema FHE Cheon-Kim-Kim-Song (CKKS)
-    menggunakan TenSEAL. Seluruh nilai sensitif dipertukarkan sebagai Base64 ciphertext.
+    HTTP REST API layanan toko daring berbasis skema CKKS (TenSEAL).
+    Seluruh nilai sensitif dipertukarkan sebagai Base64 ciphertext.
 servers:
   - url: http://localhost:8000
     description: Local Store Server
+tags:
+  - name: store
+    description: Activate, CheckBalance, Topup, Transact, GetTransact
+  - name: catalog
+    description: Katalog produk dan kode diskon
+  - name: crypto
+    description: Evaluasi perkalian ciphertext untuk eksperimen
+  - name: metrics
+    description: Statistik latensi evaluasi server
 paths:
   /catalog:
     get:
@@ -24,7 +33,7 @@ paths:
                   $ref: "#/components/schemas/CatalogProduct"
   /activate:
     post:
-      summary: Activate: registrasi/aktivasi akun, konteks publik CKKS, dan saldo awal terenkripsi
+      summary: "Activate: registrasi/aktivasi akun, konteks publik CKKS, dan saldo awal terenkripsi"
       tags: [store]
       requestBody:
         required: true
@@ -40,21 +49,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/ActivateResponse"
         "400":
-          description: Payload, Base64, parameter, atau konteks kriptografi tidak valid
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
+          $ref: "#/components/responses/BadRequest"
   /balance/{user_id}:
     get:
-      summary: CheckBalance: ambil ciphertext saldo terkini akun
+      summary: "CheckBalance: ambil ciphertext saldo terkini akun"
       tags: [store]
       parameters:
-        - name: user_id
-          in: path
-          required: true
-          schema:
-            type: string
+        - $ref: "#/components/parameters/UserId"
       responses:
         "200":
           description: Ciphertext saldo akun
@@ -63,14 +64,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/BalanceResponse"
         "404":
-          description: Akun belum diaktifkan
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
+          $ref: "#/components/responses/NotFound"
   /topup:
     post:
-      summary: Topup: penjumlahan homomorfik nominal pengisian ke saldo akun
+      summary: "Topup: penjumlahan homomorfik nominal pengisian ke saldo akun"
       tags: [store]
       requestBody:
         required: true
@@ -86,20 +83,36 @@ paths:
               schema:
                 $ref: "#/components/schemas/TopupResponse"
         "400":
-          description: Payload atau ciphertext tidak valid
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
+          $ref: "#/components/responses/BadRequest"
         "404":
-          description: Akun belum diaktifkan
+          $ref: "#/components/responses/NotFound"
+  /multiply:
+    post:
+      summary: "Perkalian bebas: kalikan dua ciphertext tanpa mengubah saldo atau riwayat"
+      description: >
+        Operasi eksperimen U07. Hasil tidak disimpan; response memuat level
+        (`coeff_modulus_size`) dan skala kedua operand dan hasil.
+      tags: [crypto]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MultiplyRequest"
+      responses:
+        "200":
+          description: Hasil perkalian ciphertext beserta informasi level dan skala
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
+                $ref: "#/components/schemas/MultiplyResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /transact:
     post:
-      summary: Transact: evaluasi tagihan CKKS (Algoritma 1), pembaruan saldo, dan pencatatan riwayat atomik
+      summary: "Transact: evaluasi tagihan CKKS, pembaruan saldo, dan pencatatan riwayat atomik"
       tags: [store]
       requestBody:
         required: true
@@ -115,40 +128,24 @@ paths:
               schema:
                 $ref: "#/components/schemas/TransactResponse"
         "400":
-          description: Payload, produk/diskon, atau ciphertext tidak valid
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
+          $ref: "#/components/responses/BadRequest"
         "404":
-          description: Akun belum diaktifkan
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
+          $ref: "#/components/responses/NotFound"
   /transactions/{user_id}:
     get:
-      summary: GetTransact: ambil riwayat transaksi terenkripsi milik akun
+      summary: "GetTransact: ambil riwayat transaksi terenkripsi milik akun"
       tags: [store]
       parameters:
-        - name: user_id
-          in: path
-          required: true
-          schema:
-            type: string
+        - $ref: "#/components/parameters/UserId"
       responses:
         "200":
           description: Daftar riwayat transaksi
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/TransactionListResponse"
+                $ref: "#/components/schemas/TransactionHistoryResponse"
         "404":
-          description: Akun belum diaktifkan
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
+          $ref: "#/components/responses/NotFound"
   /metrics/eval:
     get:
       summary: Statistik latensi evaluasi homomorfik server (median & P95)
@@ -156,8 +153,82 @@ paths:
       responses:
         "200":
           description: Ringkasan waktu evaluasi server dalam milidetik
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EvalMetricsResponse"
+  /metrics/eval/reset:
+    post:
+      summary: Reset sampel latensi evaluasi sebelum benchmark
+      tags: [metrics]
+      responses:
+        "200":
+          description: Sampel metrik berhasil direset
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MetricsResetResponse"
 components:
+  responses:
+    BadRequest:
+      description: Payload atau ciphertext tidak valid
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Akun belum diaktifkan
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+  parameters:
+    UserId:
+      name: user_id
+      in: path
+      required: true
+      schema:
+        type: string
   schemas:
+    CiphertextInfo:
+      type: object
+      required: [slots, poly_modulus_degree, coeff_modulus_size, ciphertext_poly_size, scale]
+      properties:
+        slots: { type: integer }
+        poly_modulus_degree: { type: integer }
+        coeff_modulus_size:
+          type: integer
+          description: Jumlah prime tersisa pada modulus chain (level ciphertext)
+        ciphertext_poly_size: { type: integer }
+        scale: { type: number }
+    MultiplyRequest:
+      type: object
+      required: [user_id, left_ct, right_ct]
+      properties:
+        user_id: { type: string }
+        left_ct: { type: string, description: Ciphertext operand kiri (Base64) }
+        right_ct: { type: string, description: Ciphertext operand kanan (Base64) }
+    MultiplyResponse:
+      type: object
+      required: [user_id, result_ct, left_info, right_info, result_info, eval_timing_ms]
+      properties:
+        user_id: { type: string }
+        result_ct: { type: string }
+        left_info: { $ref: "#/components/schemas/CiphertextInfo" }
+        right_info: { $ref: "#/components/schemas/CiphertextInfo" }
+        result_info: { $ref: "#/components/schemas/CiphertextInfo" }
+        eval_timing_ms: { type: number }
+    EvalMetricsResponse:
+      type: object
+      description: >
+        Ringkasan `ServerEvalMetrics.summary()`: metode persentil, clock, serta
+        sampel `topup` dan `transact` per operasi (count, min, median, P95, max).
+      additionalProperties: true
+    MetricsResetResponse:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [reset] }
     DiscountItem:
       type: object
       required: [code, numeric_id, percent, amount]
@@ -243,7 +314,7 @@ components:
         total_ct: { type: string }
         balance_ct: { type: string }
         eval_timing_ms: { type: object }
-    TransactionItem:
+    TransactionHistoryItem:
       type: object
       required: [tx_id, user_seq, meta_ct, total_ct, created_at]
       properties:
@@ -252,7 +323,7 @@ components:
         meta_ct: { type: string }
         total_ct: { type: string }
         created_at: { type: string }
-    TransactionListResponse:
+    TransactionHistoryResponse:
       type: object
       required: [user_id, transactions]
       properties:
@@ -260,7 +331,7 @@ components:
         transactions:
           type: array
           items:
-            $ref: "#/components/schemas/TransactionItem"
+            $ref: "#/components/schemas/TransactionHistoryItem"
     ErrorResponse:
       type: object
       required: [error, detail]

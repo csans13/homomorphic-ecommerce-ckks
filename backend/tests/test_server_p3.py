@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import base64
 import math
 import sqlite3
@@ -23,9 +21,8 @@ from app.server.main import app as server_app
 from scripts.seed import DISCOUNTS_SEED, PRODUCTS_SEED, seed_catalog
 
 
+# Helper client untuk test, simpan ts.Context private (tidak dikirim ke server)
 class ClientCKKSHelper:
-    """Test-side client helper holding private `ts.Context` (never sent to server)."""
-
     def __init__(
         self,
         poly_modulus_degree: int = 8192,
@@ -133,12 +130,550 @@ def _activate_account(
     return resp.json()
 
 
+# Topup sukses: enkripsi nominal di sisi client, kirim ciphertext, dan kembalikan response JSON.
+def _topup(
+    client: TestClient,
+    helper: ClientCKKSHelper,
+    user_id: str,
+    amount: float,
+) -> dict[str, Any]:
+    resp = client.post(
+        "/topup",
+        json={"user_id": user_id, "amount_ct": helper.encrypt_scalar_b64(amount)},
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+# Transact sukses: enkripsi quantity dan metadata, kirim payload, lalu kembalikan response JSON.
+def _buy(
+    client: TestClient,
+    helper: ClientCKKSHelper,
+    user_id: str,
+    *,
+    product_id: str = "PRD-001",
+    product_numeric_id: int = 1,
+    quantity: float = 1.0,
+    discount_code: str | None = None,
+    discount_numeric_id: int = 0,
+) -> dict[str, Any]:
+    resp = client.post(
+        "/transact",
+        json={
+            "user_id": user_id,
+            "product_id": product_id,
+            "discount_code": discount_code,
+            "quantity_ct": helper.encrypt_scalar_b64(quantity),
+            "meta_ct": helper.encrypt_metadata_b64(
+                product_numeric_id, quantity, discount_numeric_id
+            ),
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+# U02: restart client dan server, impor key lama, lalu pastikan balance dan
+# history lama masih bisa didekripsi.
+def test_u02_restart_client_and_server_preserve_balance_and_history(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_path = tmp_path / "restart.db"
+    monkeypatch.setattr(db_module, "DB_PATH", db_path)
+    db_module.init_db()
+    seed_catalog()
+    EVAL_METRICS.reset()
+
+    alice = ClientCKKSHelper()
+
+    def point_client_at(name: str) -> None:
+        key_dir = tmp_path / name
+        user_dir = key_dir / "users"
+        user_dir.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setattr(client_module, "KEY_DIR", key_dir)
+        monkeypatch.setattr(client_module, "SECRET_CONTEXT_PATH", key_dir / "secret_context.tenseal")
+        monkeypatch.setattr(client_module, "PROFILE_METADATA_PATH", key_dir / "secret_context.json")
+        monkeypatch.setattr(client_module, "USER_KEY_DIR", user_dir)
+
+    exported: dict[str, Any] | None = None
+
+    # Run pertama: generate key, activate, topup, transact.
+    with TestClient(server_app) as server:
+        point_client_at("client-1")
+        with TestClient(client_module.app) as local:
+            bundle = local.post("/keys/generate", json={"user_id": "alice", "profile": "A"}).json()
+            zero_ct = local.post(
+                "/encrypt", json={"user_id": "alice", "values": [0]}
+            ).json()["ciphertext_b64"]
+            assert (
+                server.post(
+                    "/activate",
+                    json={
+                        "user_id": "alice",
+                        "profile": bundle["profile"],
+                        "poly_modulus_degree": bundle["poly_modulus_degree"],
+                        "coeff_mod_bit_sizes": bundle["coeff_mod_bit_sizes"],
+                        "global_scale": bundle["global_scale"],
+                        "public_context_b64": bundle["public_context_b64"],
+                        "balance_ct": zero_ct,
+                    },
+                ).status_code
+                == 201
+            )
+            amount_ct = local.post(
+                "/encrypt", json={"user_id": "alice", "values": [100_000]}
+            ).json()["ciphertext_b64"]
+            assert server.post("/topup", json={"user_id": "alice", "amount_ct": amount_ct}).status_code == 200
+
+            qty_ct = local.post(
+                "/encrypt", json={"user_id": "alice", "values": [2]}
+            ).json()["ciphertext_b64"]
+            meta_ct = local.post(
+                "/encrypt", json={"user_id": "alice", "values": [1, 2, 1]}
+            ).json()["ciphertext_b64"]
+            tx = server.post(
+                "/transact",
+                json={
+                    "user_id": "alice",
+                    "product_id": "PRD-001",
+                    "discount_code": "ACUAN10K500",
+                    "quantity_ct": qty_ct,
+                    "meta_ct": meta_ct,
+                },
+            )
+            assert tx.status_code == 200
+
+            exported = local.post("/keys/export", json={"user_id": "alice"}).json()
+            assert exported["secret_context_b64"]
+
+    # Run kedua: proses server baru (database sama) dan client baru (key store kosong).
+    assert exported is not None
+    point_client_at("client-2")
+    with TestClient(server_app) as server_restarted:
+        with TestClient(client_module.app) as local_restarted:
+            imported = local_restarted.post(
+                "/keys/import",
+                json={"user_id": "alice", "secret_context_b64": exported["secret_context_b64"]},
+            )
+            assert imported.status_code == 200, imported.text
+
+            bal_ct = server_restarted.get("/balance/alice").json()["balance_ct"]
+            balance = local_restarted.post(
+                "/decrypt",
+                json={"user_id": "alice", "ciphertext_b64": bal_ct, "expected_length": 1},
+            ).json()["values"][0]
+            assert abs(balance - 78_000.0) < 0.5
+
+            history = server_restarted.get("/transactions/alice").json()["transactions"]
+            assert len(history) == 1
+            meta = local_restarted.post(
+                "/decrypt",
+                json={
+                    "user_id": "alice",
+                    "ciphertext_b64": history[0]["meta_ct"],
+                    "expected_length": 3,
+                },
+            ).json()["values"]
+            assert round(meta[0]) == 1
+            assert round(meta[1]) == 2
+            assert round(meta[2]) == 1
+
+
+# U03: dua akun dengan key berbeda tetap terisolasi; key akun lain tidak bisa
+# memulihkan nilai ciphertext akun pertama.
+def test_u03_multi_user_isolation(
+    client: TestClient,
+    keypair_alice: ClientCKKSHelper,
+    keypair_bob: ClientCKKSHelper,
+) -> None:
+    _activate_account(client, "alice", keypair_alice)
+    _activate_account(client, "bob", keypair_bob)
+
+    _topup(client, keypair_alice, "alice", 100_000.0)
+    alice_tx = _buy(
+        client, keypair_alice, "alice", quantity=2.0, discount_code="ACUAN10K500", discount_numeric_id=1
+    )
+
+    _topup(client, keypair_bob, "bob", 50_000.0)
+    bob_tx = _buy(
+        client, keypair_bob, "bob", product_id="PRD-004", product_numeric_id=4
+    )
+
+    alice_bal_b64 = client.get("/balance/alice").json()["balance_ct"]
+    bob_bal_b64 = client.get("/balance/bob").json()["balance_ct"]
+    assert abs(keypair_alice.decrypt_scalar_b64(alice_bal_b64) - 78_000.0) < 1.0
+    assert abs(keypair_bob.decrypt_scalar_b64(bob_bal_b64) - 25_000.0) < 1.0
+
+    # Cross-decryption: secret key Bob TIDAK bisa memulihkan balance atau bill Alice
+    try:
+        wrong_dec_alice_bal = keypair_bob.decrypt_scalar_b64(alice_bal_b64)
+        assert abs(wrong_dec_alice_bal - 78_000.0) > 500.0
+    except Exception:
+        pass
+
+    try:
+        wrong_dec_alice_bill = keypair_bob.decrypt_scalar_b64(alice_tx["total_ct"])
+        assert abs(wrong_dec_alice_bill - 22_000.0) > 500.0
+    except Exception:
+        pass
+
+    alice_hist = client.get("/transactions/alice").json()["transactions"]
+    bob_hist = client.get("/transactions/bob").json()["transactions"]
+    assert len(alice_hist) == 1
+    assert len(bob_hist) == 1
+    assert alice_hist[0]["tx_id"] == alice_tx["tx_id"]
+    assert bob_hist[0]["tx_id"] == bob_tx["tx_id"]
+
+
+# U04: topup berulang dengan nominal integer dan desimal harus sama dengan
+# penjumlahan acuan.
+def test_u04_repeated_topup_integer_and_decimal(
+    client: TestClient,
+    keypair_alice: ClientCKKSHelper,
+) -> None:
+    _activate_account(client, "alice", keypair_alice)
+
+    expected = 0.0
+    for amount in (100_000, 25_000, 1_234.56, 0.44):
+        response = _topup(client, keypair_alice, "alice", amount)
+        expected += amount
+        decrypted = keypair_alice.decrypt_scalar_b64(response["balance_ct"])
+        assert abs(decrypted - expected) < 0.01
+
+    balance = client.get("/balance/alice").json()["balance_ct"]
+    assert abs(keypair_alice.decrypt_scalar_b64(balance) - 126_235.0) < 0.01
+
+
+# U05: diskon persentase, potongan tetap, dan kombinasinya; cek bill, balance,
+# dan seluruh history.
+def test_u05_discount_percent_fixed_and_combined_with_history(
+    client: TestClient,
+    keypair_alice: ClientCKKSHelper,
+) -> None:
+    _activate_account(client, "alice", keypair_alice)
+    _topup(client, keypair_alice, "alice", 100_000)
+
+    unit_price = 12_500
+    quantity = 2
+    cases = [
+        # (code, numeric id, bill acuan)
+        ("HEMAT10", 2, unit_price * quantity * 0.90),
+        ("POTONG500", 3, unit_price * quantity - 500),
+        ("KOMBO15K1000", 6, unit_price * quantity * 0.85 - 1_000),
+    ]
+
+    expected_balance = 100_000.0
+    tx_ids: list[str] = []
+    for code, numeric_id, expected_bill in cases:
+        body = _buy(
+            client,
+            keypair_alice,
+            "alice",
+            quantity=quantity,
+            discount_code=code,
+            discount_numeric_id=numeric_id,
+        )
+        tx_ids.append(body["tx_id"])
+        expected_balance -= expected_bill
+
+        bill = keypair_alice.decrypt_scalar_b64(body["total_ct"])
+        balance = keypair_alice.decrypt_scalar_b64(body["balance_ct"])
+        assert abs(bill - expected_bill) < 1.0, (code, bill, expected_bill)
+        assert abs(balance - expected_balance) < 1.0, (code, balance, expected_balance)
+
+    history = client.get("/transactions/alice").json()["transactions"]
+    assert [row["tx_id"] for row in history] == tx_ids
+    for row, (code, numeric_id, expected_bill) in zip(history, cases):
+        assert abs(keypair_alice.decrypt_scalar_b64(row["total_ct"]) - expected_bill) < 1.0
+        meta = keypair_alice.decrypt_vector_b64(row["meta_ct"])
+        assert round(meta[0]) == 1
+        assert round(meta[1]) == quantity
+        assert round(meta[2]) == numeric_id
+
+
+# U06: bill melebihi balance tetap diproses; client mendekripsi balance negatif.
+def test_u06_insufficient_balance_deducts_into_negative(
+    client: TestClient,
+    keypair_alice: ClientCKKSHelper,
+) -> None:
+    _activate_account(client, "alice", keypair_alice)
+    _topup(client, keypair_alice, "alice", 10_000)
+
+    body = _buy(client, keypair_alice, "alice", quantity=2)
+
+    bill = keypair_alice.decrypt_scalar_b64(body["total_ct"])
+    balance = keypair_alice.decrypt_scalar_b64(body["balance_ct"])
+    assert abs(bill - 25_000.0) < 1.0
+    assert abs(balance - (-15_000.0)) < 1.0
+    assert balance < 0
+
+    history = client.get("/transactions/alice").json()["transactions"]
+    assert len(history) == 1
+    assert abs(keypair_alice.decrypt_scalar_b64(history[0]["total_ct"]) - 25_000.0) < 1.0
+
+
+# U07: kalikan berulang sampai modulus chain profil B habis; catat level dan
+# scale tiap tahap tanpa bootstrapping.
+def test_u07_multiplication_depth_limit_without_bootstrapping() -> None:
+    profile = CKKS_PROFILES[CKKSProfileName.PROFILE_B]
+    context = ts.context(
+        ts.SCHEME_TYPE.CKKS,
+        poly_modulus_degree=profile.poly_modulus_degree,
+        coeff_mod_bit_sizes=list(profile.coeff_mod_bit_sizes),
+    )
+    context.global_scale = profile.global_scale
+    context.generate_relin_keys()
+
+    value = ts.ckks_vector(context, [1.5])
+    stages: list[dict[str, float]] = []
+    failure: Exception | None = None
+
+    for step in range(1, 20):
+        try:
+            value = value * value
+        except Exception as exc:  # noqa: BLE001 - library menolak level yang habis
+            failure = exc
+            break
+        ct = value.ciphertext()[0]
+        stages.append(
+            {
+                "step": step,
+                "level": ct.coeff_modulus_size(),
+                "scale": ct.scale,
+                "decrypted": value.decrypt()[0],
+            }
+        )
+
+    assert failure is not None, "multiplication should fail once the modulus chain is exhausted"
+    assert len(stages) == profile.max_multiplicative_depth
+    assert [stage["level"] for stage in stages] == [5, 4, 3, 2, 1]
+    assert all(abs(stage["scale"] - profile.global_scale) < 1.0 for stage in stages)
+    assert abs(stages[0]["decrypted"] - 1.5**2) < 1e-2
+    assert abs(stages[2]["decrypted"] - 1.5**8) < 1.0
+
+
+# U08 (bagian A): JSON/tipe data salah, Base64 invalid, dan blob rusak
+# mengembalikan HTTP 400 tanpa mengubah database.
+def test_u08_invalid_payloads_and_corrupt_ciphertexts_preserve_db(
+    client: TestClient,
+    keypair_alice: ClientCKKSHelper,
+) -> None:
+    _activate_account(client, "alice", keypair_alice)
+    _topup(client, keypair_alice, "alice", 50_000.0)
+    baseline_balance = client.get("/balance/alice").json()
+    baseline_history = client.get("/transactions/alice").json()["transactions"]
+
+    # 1. Sintaks JSON rusak -> HTTP 400
+    r_bad_json = client.post(
+        "/topup",
+        content=b'{"user_id": "alice", "amount_ct": ',
+        headers={"Content-Type": "application/json"},
+    )
+    assert r_bad_json.status_code == 400
+    assert r_bad_json.json()["error"]["code"] == "INVALID_PAYLOAD"
+
+    # 2. Tipe data salah -> HTTP 400
+    r_bad_types = client.post("/topup", json={"user_id": 999, "amount_ct": ["not-a-str"]})
+    assert r_bad_types.status_code == 400
+    assert r_bad_types.json()["error"]["code"] == "INVALID_PAYLOAD"
+
+    # 3. Base64 invalid -> HTTP 400
+    r_bad_b64 = client.post("/topup", json={"user_id": "alice", "amount_ct": "%%%not_base64%%%"})
+    assert r_bad_b64.status_code == 400
+    assert r_bad_b64.json()["error"]["code"] == "INVALID_BASE64"
+
+    # 4. Base64 valid berisi byte non-TenSEAL -> HTTP 400
+    garbage_b64 = base64.b64encode(b"corrupted-tenseal-ciphertext-bytes-0123456789").decode("ascii")
+    r_corrupt_ct = client.post(
+        "/transact",
+        json={
+            "user_id": "alice",
+            "product_id": "PRD-001",
+            "discount_code": None,
+            "quantity_ct": garbage_b64,
+            "meta_ct": keypair_alice.encrypt_metadata_b64(1, 2.0, 0),
+        },
+    )
+    assert r_corrupt_ct.status_code == 400
+    assert r_corrupt_ct.json()["error"]["code"] == "INVALID_CRYPTO_ARTIFACT"
+
+    # 5. Vektor metadata kurang dari 3 slot -> HTTP 400
+    r_short_meta = client.post(
+        "/transact",
+        json={
+            "user_id": "alice",
+            "product_id": "PRD-001",
+            "discount_code": None,
+            "quantity_ct": keypair_alice.encrypt_scalar_b64(2.0),
+            "meta_ct": keypair_alice.encrypt_scalar_b64(1.0),
+        },
+    )
+    assert r_short_meta.status_code == 400
+    assert r_short_meta.json()["error"]["code"] == "INVALID_CRYPTO_ARTIFACT"
+
+    # 6. Produk tidak dikenal -> HTTP 400
+    r_unknown_prod = client.post(
+        "/transact",
+        json={
+            "user_id": "alice",
+            "product_id": "PRD-999",
+            "discount_code": None,
+            "quantity_ct": keypair_alice.encrypt_scalar_b64(1.0),
+            "meta_ct": keypair_alice.encrypt_metadata_b64(999, 1.0, 0),
+        },
+    )
+    assert r_unknown_prod.status_code == 400
+    assert r_unknown_prod.json()["error"]["code"] == "PRODUCT_NOT_FOUND"
+
+    # 7. Secret key ikut terkirim di context Activate
+    #    -> HTTP 400 SECRET_KEY_FORBIDDEN
+    leaked_ctx_b64 = base64.b64encode(
+        keypair_alice.secret_ctx.serialize(save_secret_key=True)
+    ).decode("ascii")
+    r_leak = client.post(
+        "/activate",
+        json={
+            "user_id": "mallory",
+            "public_context_b64": leaked_ctx_b64,
+            "balance_ct": keypair_alice.encrypt_scalar_b64(0.0),
+        },
+    )
+    assert r_leak.status_code == 400
+    assert r_leak.json()["error"]["code"] == "SECRET_KEY_FORBIDDEN"
+
+    # Pastikan state database Alice tidak berubah setelah semua request ditolak
+    after_balance = client.get("/balance/alice").json()
+    after_history = client.get("/transactions/alice").json()["transactions"]
+    assert after_balance == baseline_balance
+    assert after_history == baseline_history
+
+
+# U08 (bagian B): ciphertext valid yang diubah membuktikan CKKS malleable dan
+# lolos pengecekan format.
+def test_u08_malleable_valid_ciphertext_perturbation_separate(
+    client: TestClient,
+    keypair_alice: ClientCKKSHelper,
+) -> None:
+    _activate_account(client, "alice", keypair_alice)
+    _topup(client, keypair_alice, "alice", 100_000.0)
+
+    orig_q_vec = ts.ckks_vector(keypair_alice.secret_ctx, [2.0])
+    tampered_q_vec = orig_q_vec + ts.ckks_vector(keypair_alice.secret_ctx, [5.0])
+    tampered_q_b64 = base64.b64encode(tampered_q_vec.serialize()).decode("ascii")
+
+    raw_bytes = bytearray(orig_q_vec.serialize())
+    flip_idx = len(raw_bytes) - 17
+    raw_bytes[flip_idx] ^= 0x01
+    bitflipped_q_b64 = base64.b64encode(bytes(raw_bytes)).decode("ascii")
+
+    resp_tampered = client.post(
+        "/transact",
+        json={
+            "user_id": "alice",
+            "product_id": "PRD-001",
+            "discount_code": None,
+            "quantity_ct": tampered_q_b64,
+            "meta_ct": keypair_alice.encrypt_metadata_b64(1, 2.0, 0),
+        },
+    )
+    assert resp_tampered.status_code == 200
+    tampered_bill = keypair_alice.decrypt_scalar_b64(resp_tampered.json()["total_ct"])
+    assert abs(tampered_bill - 25_000.0) > 1_000.0
+    assert abs(tampered_bill - 87_500.0) < 2.0
+
+    resp_bitflip = client.post(
+        "/transact",
+        json={
+            "user_id": "alice",
+            "product_id": "PRD-001",
+            "discount_code": None,
+            "quantity_ct": bitflipped_q_b64,
+            "meta_ct": keypair_alice.encrypt_metadata_b64(1, 2.0, 0),
+        },
+    )
+    assert resp_bitflip.status_code in (200, 400)
+
+
+# U09: evaluasi memakai public context pasangan key lain menghasilkan nilai
+# yang tidak bisa didekripsi benar oleh Alice.
+def test_u09_foreign_relinearization_key_breaks_decryption(
+    keypair_alice: ClientCKKSHelper,
+    keypair_bob: ClientCKKSHelper,
+) -> None:
+    bob_public_bytes = base64.b64decode(keypair_bob.export_public_context_b64())
+    bob_public_context = load_and_validate_public_context(bob_public_bytes)
+
+    balance_ct = base64.b64decode(keypair_alice.encrypt_scalar_b64(100_000))
+    quantity_ct = base64.b64decode(keypair_alice.encrypt_scalar_b64(2))
+    meta_ct = base64.b64decode(keypair_alice.encrypt_metadata_b64(1, 2, 1))
+
+    try:
+        result = evaluate_transaction(
+            bob_public_context,
+            balance_ct,
+            quantity_ct,
+            meta_ct,
+            unit_price=12_500,
+            discount_percent=0.10,
+            discount_amount=500,
+        )
+    except Exception:  # noqa: BLE001 - penolakan library juga hasil yang valid
+        return
+
+    total_b64 = base64.b64encode(result.total_bill_ct_bytes).decode("ascii")
+    balance_b64 = base64.b64encode(result.new_balance_ct_bytes).decode("ascii")
+    decrypted_total = keypair_alice.decrypt_scalar_b64(total_b64)
+    decrypted_balance = keypair_alice.decrypt_scalar_b64(balance_b64)
+
+    assert abs(decrypted_total - 22_000.0) > 1_000.0
+    assert abs(decrypted_balance - 78_000.0) > 1_000.0
+
+
+# U10: CheckBalance, Topup, Transact, dan GetTransact untuk user yang belum
+# aktif mengembalikan HTTP 404.
+def test_u10_unactivated_account_returns_404(
+    client: TestClient,
+    keypair_alice: ClientCKKSHelper,
+) -> None:
+    r_bal = client.get("/balance/unactivated_user")
+    assert r_bal.status_code == 404
+    assert r_bal.json()["error"]["code"] == "USER_NOT_FOUND"
+
+    r_topup = client.post(
+        "/topup",
+        json={
+            "user_id": "unactivated_user",
+            "amount_ct": keypair_alice.encrypt_scalar_b64(10_000.0),
+        },
+    )
+    assert r_topup.status_code == 404
+    assert r_topup.json()["error"]["code"] == "USER_NOT_FOUND"
+
+    r_tx = client.post(
+        "/transact",
+        json={
+            "user_id": "unactivated_user",
+            "product_id": "PRD-001",
+            "discount_code": "ACUAN10K500",
+            "quantity_ct": keypair_alice.encrypt_scalar_b64(1.0),
+            "meta_ct": keypair_alice.encrypt_metadata_b64(1, 1.0, 1),
+        },
+    )
+    assert r_tx.status_code == 404
+    assert r_tx.json()["error"]["code"] == "USER_NOT_FOUND"
+
+    r_hist = client.get("/transactions/unactivated_user")
+    assert r_hist.status_code == 404
+    assert r_hist.json()["error"]["code"] == "USER_NOT_FOUND"
+
+
+# Migrasi database legacy: public key dan relin key digabung ke params_blob.
 def test_legacy_user_crypto_auto_migration(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     keypair_alice: ClientCKKSHelper,
 ) -> None:
-    """Existing `app.db` with legacy `public_key_blob`/`relin_key_blob` is migrated automatically by `init_db()`."""
     legacy_db = tmp_path / "legacy_app.db"
     monkeypatch.setattr(db_module, "DB_PATH", legacy_db)
 
@@ -189,8 +724,8 @@ def test_legacy_user_crypto_auto_migration(
         assert act["user_id"] == "migrated-user"
 
 
+# CORS mengizinkan http://localhost:5173 dan GET /catalog sesuai seed.py.
 def test_cors_and_catalog_match_seed(client: TestClient) -> None:
-    """Verify CORS allows `http://localhost:5173` and `GET /catalog` matches `seed.py`."""
     preflight = client.options(
         "/catalog",
         headers={
@@ -222,12 +757,63 @@ def test_cors_and_catalog_match_seed(client: TestClient) -> None:
             }
 
 
+# Skenario acuan spek halaman 21: topup 100000, transaksi 12500 x 2 dengan
+# diskon 10% + 500, lalu cek metrik evaluasi.
+def test_reference_transaction_and_eval_metrics(
+    client: TestClient,
+    keypair_alice: ClientCKKSHelper,
+) -> None:
+    _activate_account(client, "alice", keypair_alice)
+
+    bal0_resp = client.get("/balance/alice")
+    assert bal0_resp.status_code == 200
+    assert abs(keypair_alice.decrypt_scalar_b64(bal0_resp.json()["balance_ct"]) - 0.0) < 1e-3
+
+    topup_body = _topup(client, keypair_alice, "alice", 100_000.0)
+    assert abs(keypair_alice.decrypt_scalar_b64(topup_body["balance_ct"]) - 100_000.0) < 0.5
+
+    # Skenario acuan: p=12500, q=2, d=0.1, k=500 -> t=22000, balance=78000
+    tx_body = _buy(
+        client,
+        keypair_alice,
+        "alice",
+        quantity=2.0,
+        discount_code="ACUAN10K500",
+        discount_numeric_id=1,
+    )
+
+    bill_plain = keypair_alice.decrypt_scalar_b64(tx_body["total_ct"])
+    bal_plain = keypair_alice.decrypt_scalar_b64(tx_body["balance_ct"])
+    assert abs(bill_plain - 22_000.0) < 1.0
+    assert abs(bal_plain - 78_000.0) < 1.0
+
+    hist_resp = client.get("/transactions/alice")
+    assert hist_resp.status_code == 200
+    tx_list = hist_resp.json()["transactions"]
+    assert len(tx_list) == 1
+    meta_dec = keypair_alice.decrypt_vector_b64(tx_list[0]["meta_ct"])
+    assert round(meta_dec[0]) == 1
+    assert abs(meta_dec[1] - 2.0) < 1e-3
+    assert round(meta_dec[2]) == 1
+
+    metrics_resp = client.get("/metrics/eval")
+    assert metrics_resp.status_code == 200
+    metrics = metrics_resp.json()
+    assert metrics["topup"]["add_ms"]["count"] == 1
+    assert metrics["transact"]["mult_price_qty_ms"]["count"] == 1
+    assert metrics["transact"]["mult_discount_ms"]["count"] == 1
+    assert metrics["transact"]["sub_fixed_discount_ms"]["count"] == 1
+    assert metrics["transact"]["sub_balance_ms"]["count"] == 1
+    assert nearest_rank_percentile(list(range(1, 31)), 0.95) == 29
+
+
+# Alur end-to-end GUI (termasuk U01): keygen client, activate, topup,
+# transact, dan history lewat app.client.main dan app.server.main.
 def test_e2e_client_service_and_store_server_gui_flow(
     client: TestClient,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """End-to-end flow mirroring `frontend/src/stores/account.ts` across `app.client.main` and `app.server.main`."""
     key_dir = tmp_path / "ckks_keys"
     key_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(client_module, "KEY_DIR", key_dir)
@@ -235,11 +821,11 @@ def test_e2e_client_service_and_store_server_gui_flow(
     monkeypatch.setattr(client_module, "PROFILE_METADATA_PATH", key_dir / "secret_context.json")
 
     with TestClient(client_module.app) as local_client:
-        # 1. Generate keys on local client service (Profile A)
+        # 1. Generate key di client service lokal (Profil A)
         bundle = local_client.post("/keys/generate", json={"profile": "A"}).json()
         zero_ct = local_client.post("/encrypt", json={"values": [0]}).json()["ciphertext_b64"]
 
-        # 2. Activate `user-1` on store server using exact GUI `ActivationPayload`
+        # 2. Aktifkan `user-1` di store server memakai `ActivationPayload` GUI
         act_resp = client.post(
             "/activate",
             json={
@@ -269,7 +855,8 @@ def test_e2e_client_service_and_store_server_gui_flow(
         ).json()["values"][0]
         assert abs(dec_bal - 100_000.0) < 0.5
 
-        # 4. Transact using exact GUI `TransactPayload` (`meta_ct`) and `TransactResponse` (`tx_id`, `total_ct`)
+        # 4. Transact memakai `TransactPayload` (`meta_ct`) dan `TransactResponse`
+        #    (`tx_id`, `total_ct`) GUI
         qty_ct = local_client.post("/encrypt", json={"values": [2]}).json()["ciphertext_b64"]
         meta_ct = local_client.post("/encrypt", json={"values": [1, 2, 1]}).json()["ciphertext_b64"]
         tx_resp = client.post(
@@ -309,7 +896,7 @@ def test_e2e_client_service_and_store_server_gui_flow(
         assert round(dec_meta[1]) == 2
         assert round(dec_meta[2]) == 1
 
-        # 6. Re-activating same `user-1` with fresh keys resets cleanly (GUI ActivateView re-click)
+        # 6. Aktivasi ulang `user-1` dengan key baru mereset state (klik ulang ActivateView)
         bundle2 = local_client.post("/keys/generate", json={"profile": "A"}).json()
         zero_ct2 = local_client.post("/encrypt", json={"values": [0]}).json()["ciphertext_b64"]
         react_resp = client.post(
@@ -328,539 +915,8 @@ def test_e2e_client_service_and_store_server_gui_flow(
         assert client.get("/transactions/user-1").json()["transactions"] == []
 
 
-def test_reference_transaction_and_eval_metrics(
-    client: TestClient,
-    keypair_alice: ClientCKKSHelper,
-) -> None:
-    """Verify reference scenario (`spek.pdf` p. 21) and server timing metrics."""
-    _activate_account(client, "alice", keypair_alice)
-
-    bal0_resp = client.get("/balance/alice")
-    assert bal0_resp.status_code == 200
-    assert abs(keypair_alice.decrypt_scalar_b64(bal0_resp.json()["balance_ct"]) - 0.0) < 1e-3
-
-    topup_resp = client.post(
-        "/topup",
-        json={
-            "user_id": "alice",
-            "amount_ct": keypair_alice.encrypt_scalar_b64(100_000.0),
-        },
-    )
-    assert topup_resp.status_code == 200
-    assert abs(keypair_alice.decrypt_scalar_b64(topup_resp.json()["balance_ct"]) - 100_000.0) < 0.5
-
-    # Reference purchase: p=12500, q=2, d=0.1, k=500 -> t=22000, balance=78000
-    tx_resp = client.post(
-        "/transact",
-        json={
-            "user_id": "alice",
-            "product_id": "PRD-001",
-            "discount_code": "ACUAN10K500",
-            "quantity_ct": keypair_alice.encrypt_scalar_b64(2.0),
-            "meta_ct": keypair_alice.encrypt_metadata_b64(1, 2.0, 1),
-        },
-    )
-    assert tx_resp.status_code == 200, tx_resp.text
-    tx_body = tx_resp.json()
-
-    bill_plain = keypair_alice.decrypt_scalar_b64(tx_body["total_ct"])
-    bal_plain = keypair_alice.decrypt_scalar_b64(tx_body["balance_ct"])
-    assert abs(bill_plain - 22_000.0) < 1.0
-    assert abs(bal_plain - 78_000.0) < 1.0
-
-    hist_resp = client.get("/transactions/alice")
-    assert hist_resp.status_code == 200
-    tx_list = hist_resp.json()["transactions"]
-    assert len(tx_list) == 1
-    meta_dec = keypair_alice.decrypt_vector_b64(tx_list[0]["meta_ct"])
-    assert round(meta_dec[0]) == 1
-    assert abs(meta_dec[1] - 2.0) < 1e-3
-    assert round(meta_dec[2]) == 1
-
-    metrics_resp = client.get("/metrics/eval")
-    assert metrics_resp.status_code == 200
-    metrics = metrics_resp.json()
-    assert metrics["topup"]["add_ms"]["count"] == 1
-    assert metrics["transact"]["mult_price_qty_ms"]["count"] == 1
-    assert metrics["transact"]["mult_discount_ms"]["count"] == 1
-    assert metrics["transact"]["sub_fixed_discount_ms"]["count"] == 1
-    assert metrics["transact"]["sub_balance_ms"]["count"] == 1
-    assert nearest_rank_percentile(list(range(1, 31)), 0.95) == 29
-
-
-def test_u03_multi_user_isolation(
-    client: TestClient,
-    keypair_alice: ClientCKKSHelper,
-    keypair_bob: ClientCKKSHelper,
-) -> None:
-    """U03: Two concurrent accounts with distinct keys stay isolated; cross-key decryption fails."""
-    _activate_account(client, "alice", keypair_alice)
-    _activate_account(client, "bob", keypair_bob)
-
-    assert (
-        client.post(
-            "/topup",
-            json={"user_id": "alice", "amount_ct": keypair_alice.encrypt_scalar_b64(100_000.0)},
-        ).status_code
-        == 200
-    )
-    alice_tx = client.post(
-        "/transact",
-        json={
-            "user_id": "alice",
-            "product_id": "PRD-001",
-            "discount_code": "ACUAN10K500",
-            "quantity_ct": keypair_alice.encrypt_scalar_b64(2.0),
-            "meta_ct": keypair_alice.encrypt_metadata_b64(1, 2.0, 1),
-        },
-    ).json()
-
-    assert (
-        client.post(
-            "/topup",
-            json={"user_id": "bob", "amount_ct": keypair_bob.encrypt_scalar_b64(50_000.0)},
-        ).status_code
-        == 200
-    )
-    bob_tx = client.post(
-        "/transact",
-        json={
-            "user_id": "bob",
-            "product_id": "PRD-004",
-            "discount_code": None,
-            "quantity_ct": keypair_bob.encrypt_scalar_b64(1.0),
-            "meta_ct": keypair_bob.encrypt_metadata_b64(4, 1.0, 0),
-        },
-    ).json()
-
-    alice_bal_b64 = client.get("/balance/alice").json()["balance_ct"]
-    bob_bal_b64 = client.get("/balance/bob").json()["balance_ct"]
-    assert abs(keypair_alice.decrypt_scalar_b64(alice_bal_b64) - 78_000.0) < 1.0
-    assert abs(keypair_bob.decrypt_scalar_b64(bob_bal_b64) - 25_000.0) < 1.0
-
-    # Cross-decryption: Bob's secret key CANNOT recover Alice's balance or bill
-    try:
-        wrong_dec_alice_bal = keypair_bob.decrypt_scalar_b64(alice_bal_b64)
-        assert abs(wrong_dec_alice_bal - 78_000.0) > 500.0
-    except Exception:
-        pass
-
-    try:
-        wrong_dec_alice_bill = keypair_bob.decrypt_scalar_b64(alice_tx["total_ct"])
-        assert abs(wrong_dec_alice_bill - 22_000.0) > 500.0
-    except Exception:
-        pass
-
-    alice_hist = client.get("/transactions/alice").json()["transactions"]
-    bob_hist = client.get("/transactions/bob").json()["transactions"]
-    assert len(alice_hist) == 1
-    assert len(bob_hist) == 1
-    assert alice_hist[0]["tx_id"] == alice_tx["tx_id"]
-    assert bob_hist[0]["tx_id"] == bob_tx["tx_id"]
-
-
-def test_u08_invalid_payloads_and_corrupt_ciphertexts_preserve_db(
-    client: TestClient,
-    keypair_alice: ClientCKKSHelper,
-) -> None:
-    """U08 Part A: Invalid JSON, wrong types, invalid Base64, and corrupt blobs return 400 with zero DB changes."""
-    _activate_account(client, "alice", keypair_alice)
-    client.post(
-        "/topup",
-        json={"user_id": "alice", "amount_ct": keypair_alice.encrypt_scalar_b64(50_000.0)},
-    )
-    baseline_balance = client.get("/balance/alice").json()
-    baseline_history = client.get("/transactions/alice").json()["transactions"]
-
-    # 1. Malformed JSON syntax -> HTTP 400
-    r_bad_json = client.post(
-        "/topup",
-        content=b'{"user_id": "alice", "amount_ct": ',
-        headers={"Content-Type": "application/json"},
-    )
-    assert r_bad_json.status_code == 400
-    assert r_bad_json.json()["error"]["code"] == "INVALID_PAYLOAD"
-
-    # 2. Wrong data types -> HTTP 400
-    r_bad_types = client.post("/topup", json={"user_id": 999, "amount_ct": ["not-a-str"]})
-    assert r_bad_types.status_code == 400
-    assert r_bad_types.json()["error"]["code"] == "INVALID_PAYLOAD"
-
-    # 3. Invalid Base64 -> HTTP 400
-    r_bad_b64 = client.post("/topup", json={"user_id": "alice", "amount_ct": "%%%not_base64%%%"})
-    assert r_bad_b64.status_code == 400
-    assert r_bad_b64.json()["error"]["code"] == "INVALID_BASE64"
-
-    # 4. Valid Base64 wrapping random non-TenSEAL bytes -> HTTP 400
-    garbage_b64 = base64.b64encode(b"corrupted-tenseal-ciphertext-bytes-0123456789").decode("ascii")
-    r_corrupt_ct = client.post(
-        "/transact",
-        json={
-            "user_id": "alice",
-            "product_id": "PRD-001",
-            "discount_code": None,
-            "quantity_ct": garbage_b64,
-            "meta_ct": keypair_alice.encrypt_metadata_b64(1, 2.0, 0),
-        },
-    )
-    assert r_corrupt_ct.status_code == 400
-    assert r_corrupt_ct.json()["error"]["code"] == "INVALID_CRYPTO_ARTIFACT"
-
-    # 5. Metadata vector with fewer than 3 slots -> HTTP 400
-    r_short_meta = client.post(
-        "/transact",
-        json={
-            "user_id": "alice",
-            "product_id": "PRD-001",
-            "discount_code": None,
-            "quantity_ct": keypair_alice.encrypt_scalar_b64(2.0),
-            "meta_ct": keypair_alice.encrypt_scalar_b64(1.0),
-        },
-    )
-    assert r_short_meta.status_code == 400
-    assert r_short_meta.json()["error"]["code"] == "INVALID_CRYPTO_ARTIFACT"
-
-    # 6. Unknown product -> HTTP 400
-    r_unknown_prod = client.post(
-        "/transact",
-        json={
-            "user_id": "alice",
-            "product_id": "PRD-999",
-            "discount_code": None,
-            "quantity_ct": keypair_alice.encrypt_scalar_b64(1.0),
-            "meta_ct": keypair_alice.encrypt_metadata_b64(999, 1.0, 0),
-        },
-    )
-    assert r_unknown_prod.status_code == 400
-    assert r_unknown_prod.json()["error"]["code"] == "PRODUCT_NOT_FOUND"
-
-    # 7. Secret key accidentally included in Activate context -> HTTP 400 SECRET_KEY_FORBIDDEN
-    leaked_ctx_b64 = base64.b64encode(
-        keypair_alice.secret_ctx.serialize(save_secret_key=True)
-    ).decode("ascii")
-    r_leak = client.post(
-        "/activate",
-        json={
-            "user_id": "mallory",
-            "public_context_b64": leaked_ctx_b64,
-            "balance_ct": keypair_alice.encrypt_scalar_b64(0.0),
-        },
-    )
-    assert r_leak.status_code == 400
-    assert r_leak.json()["error"]["code"] == "SECRET_KEY_FORBIDDEN"
-
-    # Verify DB state for Alice is completely unchanged after all rejected requests
-    after_balance = client.get("/balance/alice").json()
-    after_history = client.get("/transactions/alice").json()["transactions"]
-    assert after_balance == baseline_balance
-    assert after_history == baseline_history
-
-
-def test_u08_malleable_valid_ciphertext_perturbation_separate(
-    client: TestClient,
-    keypair_alice: ClientCKKSHelper,
-) -> None:
-    """U08 Part B (isolated): Valid-format perturbed ciphertext demonstrates CKKS malleability vs format checks."""
-    _activate_account(client, "alice", keypair_alice)
-    client.post(
-        "/topup",
-        json={"user_id": "alice", "amount_ct": keypair_alice.encrypt_scalar_b64(100_000.0)},
-    )
-
-    orig_q_vec = ts.ckks_vector(keypair_alice.secret_ctx, [2.0])
-    tampered_q_vec = orig_q_vec + ts.ckks_vector(keypair_alice.secret_ctx, [5.0])
-    tampered_q_b64 = base64.b64encode(tampered_q_vec.serialize()).decode("ascii")
-
-    raw_bytes = bytearray(orig_q_vec.serialize())
-    flip_idx = len(raw_bytes) - 17
-    raw_bytes[flip_idx] ^= 0x01
-    bitflipped_q_b64 = base64.b64encode(bytes(raw_bytes)).decode("ascii")
-
-    resp_tampered = client.post(
-        "/transact",
-        json={
-            "user_id": "alice",
-            "product_id": "PRD-001",
-            "discount_code": None,
-            "quantity_ct": tampered_q_b64,
-            "meta_ct": keypair_alice.encrypt_metadata_b64(1, 2.0, 0),
-        },
-    )
-    assert resp_tampered.status_code == 200
-    tampered_bill = keypair_alice.decrypt_scalar_b64(resp_tampered.json()["total_ct"])
-    assert abs(tampered_bill - 25_000.0) > 1_000.0
-    assert abs(tampered_bill - 87_500.0) < 2.0
-
-    resp_bitflip = client.post(
-        "/transact",
-        json={
-            "user_id": "alice",
-            "product_id": "PRD-001",
-            "discount_code": None,
-            "quantity_ct": bitflipped_q_b64,
-            "meta_ct": keypair_alice.encrypt_metadata_b64(1, 2.0, 0),
-        },
-    )
-    assert resp_bitflip.status_code in (200, 400)
-
-
-def test_u10_unactivated_account_returns_404(
-    client: TestClient,
-    keypair_alice: ClientCKKSHelper,
-) -> None:
-    """U10: Calling CheckBalance, Topup, Transact, or GetTransact on an unactivated user returns HTTP 404."""
-    r_bal = client.get("/balance/unactivated_user")
-    assert r_bal.status_code == 404
-    assert r_bal.json()["error"]["code"] == "USER_NOT_FOUND"
-
-    r_topup = client.post(
-        "/topup",
-        json={
-            "user_id": "unactivated_user",
-            "amount_ct": keypair_alice.encrypt_scalar_b64(10_000.0),
-        },
-    )
-    assert r_topup.status_code == 404
-    assert r_topup.json()["error"]["code"] == "USER_NOT_FOUND"
-
-    r_tx = client.post(
-        "/transact",
-        json={
-            "user_id": "unactivated_user",
-            "product_id": "PRD-001",
-            "discount_code": "ACUAN10K500",
-            "quantity_ct": keypair_alice.encrypt_scalar_b64(1.0),
-            "meta_ct": keypair_alice.encrypt_metadata_b64(1, 1.0, 1),
-        },
-    )
-    assert r_tx.status_code == 404
-    assert r_tx.json()["error"]["code"] == "USER_NOT_FOUND"
-
-    r_hist = client.get("/transactions/unactivated_user")
-    assert r_hist.status_code == 404
-    assert r_hist.json()["error"]["code"] == "USER_NOT_FOUND"
-
-
-def test_u02_restart_client_and_server_preserve_balance_and_history(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """U02: restart both processes, import the old key, and still decrypt balance + history."""
-    db_path = tmp_path / "restart.db"
-    monkeypatch.setattr(db_module, "DB_PATH", db_path)
-    db_module.init_db()
-    seed_catalog()
-    EVAL_METRICS.reset()
-
-    alice = ClientCKKSHelper()
-
-    def point_client_at(name: str) -> None:
-        key_dir = tmp_path / name
-        user_dir = key_dir / "users"
-        user_dir.mkdir(parents=True, exist_ok=True)
-        monkeypatch.setattr(client_module, "KEY_DIR", key_dir)
-        monkeypatch.setattr(client_module, "SECRET_CONTEXT_PATH", key_dir / "secret_context.tenseal")
-        monkeypatch.setattr(client_module, "PROFILE_METADATA_PATH", key_dir / "secret_context.json")
-        monkeypatch.setattr(client_module, "USER_KEY_DIR", user_dir)
-
-    exported: dict[str, Any] | None = None
-
-    # First run: generate keys, activate, topup, transact.
-    with TestClient(server_app) as server:
-        point_client_at("client-1")
-        with TestClient(client_module.app) as local:
-            bundle = local.post("/keys/generate", json={"user_id": "alice", "profile": "A"}).json()
-            zero_ct = local.post(
-                "/encrypt", json={"user_id": "alice", "values": [0]}
-            ).json()["ciphertext_b64"]
-            assert (
-                server.post(
-                    "/activate",
-                    json={
-                        "user_id": "alice",
-                        "profile": bundle["profile"],
-                        "poly_modulus_degree": bundle["poly_modulus_degree"],
-                        "coeff_mod_bit_sizes": bundle["coeff_mod_bit_sizes"],
-                        "global_scale": bundle["global_scale"],
-                        "public_context_b64": bundle["public_context_b64"],
-                        "balance_ct": zero_ct,
-                    },
-                ).status_code
-                == 201
-            )
-            amount_ct = local.post(
-                "/encrypt", json={"user_id": "alice", "values": [100_000]}
-            ).json()["ciphertext_b64"]
-            assert server.post("/topup", json={"user_id": "alice", "amount_ct": amount_ct}).status_code == 200
-
-            qty_ct = local.post(
-                "/encrypt", json={"user_id": "alice", "values": [2]}
-            ).json()["ciphertext_b64"]
-            meta_ct = local.post(
-                "/encrypt", json={"user_id": "alice", "values": [1, 2, 1]}
-            ).json()["ciphertext_b64"]
-            tx = server.post(
-                "/transact",
-                json={
-                    "user_id": "alice",
-                    "product_id": "PRD-001",
-                    "discount_code": "ACUAN10K500",
-                    "quantity_ct": qty_ct,
-                    "meta_ct": meta_ct,
-                },
-            )
-            assert tx.status_code == 200
-
-            exported = local.post("/keys/export", json={"user_id": "alice"}).json()
-            assert exported["secret_context_b64"]
-
-    # Second run: new server process (same DB) and new client process (empty key store).
-    assert exported is not None
-    point_client_at("client-2")
-    with TestClient(server_app) as server_restarted:
-        with TestClient(client_module.app) as local_restarted:
-            imported = local_restarted.post(
-                "/keys/import",
-                json={"user_id": "alice", "secret_context_b64": exported["secret_context_b64"]},
-            )
-            assert imported.status_code == 200, imported.text
-
-            bal_ct = server_restarted.get("/balance/alice").json()["balance_ct"]
-            balance = local_restarted.post(
-                "/decrypt",
-                json={"user_id": "alice", "ciphertext_b64": bal_ct, "expected_length": 1},
-            ).json()["values"][0]
-            assert abs(balance - 78_000.0) < 0.5
-
-            history = server_restarted.get("/transactions/alice").json()["transactions"]
-            assert len(history) == 1
-            meta = local_restarted.post(
-                "/decrypt",
-                json={
-                    "user_id": "alice",
-                    "ciphertext_b64": history[0]["meta_ct"],
-                    "expected_length": 3,
-                },
-            ).json()["values"]
-            assert round(meta[0]) == 1
-            assert round(meta[1]) == 2
-            assert round(meta[2]) == 1
-
-
-def test_u04_repeated_topup_integer_and_decimal(
-    client: TestClient,
-    keypair_alice: ClientCKKSHelper,
-) -> None:
-    """U04: repeated topups (integer and decimal) match the reference sum."""
-    _activate_account(client, "alice", keypair_alice)
-
-    expected = 0.0
-    for amount in (100_000, 25_000, 1_234.56, 0.44):
-        response = client.post(
-            "/topup",
-            json={"user_id": "alice", "amount_ct": keypair_alice.encrypt_scalar_b64(amount)},
-        )
-        assert response.status_code == 200, response.text
-        expected += amount
-        decrypted = keypair_alice.decrypt_scalar_b64(response.json()["balance_ct"])
-        assert abs(decrypted - expected) < 0.01
-
-    balance = client.get("/balance/alice").json()["balance_ct"]
-    assert abs(keypair_alice.decrypt_scalar_b64(balance) - 126_235.0) < 0.01
-
-
-def test_u05_discount_percent_fixed_and_combined_with_history(
-    client: TestClient,
-    keypair_alice: ClientCKKSHelper,
-) -> None:
-    """U05: percentage, fixed, and combined discounts; bill, balance, and GetTransact match."""
-    _activate_account(client, "alice", keypair_alice)
-    assert (
-        client.post(
-            "/topup",
-            json={"user_id": "alice", "amount_ct": keypair_alice.encrypt_scalar_b64(100_000)},
-        ).status_code
-        == 200
-    )
-
-    unit_price = 12_500
-    quantity = 2
-    cases = [
-        # (code, numeric id, expected bill)
-        ("HEMAT10", 2, unit_price * quantity * 0.90),
-        ("POTONG500", 3, unit_price * quantity - 500),
-        ("KOMBO15K1000", 6, unit_price * quantity * 0.85 - 1_000),
-    ]
-
-    expected_balance = 100_000.0
-    tx_ids: list[str] = []
-    for code, numeric_id, expected_bill in cases:
-        response = client.post(
-            "/transact",
-            json={
-                "user_id": "alice",
-                "product_id": "PRD-001",
-                "discount_code": code,
-                "quantity_ct": keypair_alice.encrypt_scalar_b64(quantity),
-                "meta_ct": keypair_alice.encrypt_metadata_b64(1, quantity, numeric_id),
-            },
-        )
-        assert response.status_code == 200, response.text
-        body = response.json()
-        tx_ids.append(body["tx_id"])
-        expected_balance -= expected_bill
-
-        bill = keypair_alice.decrypt_scalar_b64(body["total_ct"])
-        balance = keypair_alice.decrypt_scalar_b64(body["balance_ct"])
-        assert abs(bill - expected_bill) < 1.0, (code, bill, expected_bill)
-        assert abs(balance - expected_balance) < 1.0, (code, balance, expected_balance)
-
-    history = client.get("/transactions/alice").json()["transactions"]
-    assert [row["tx_id"] for row in history] == tx_ids
-    for row, (code, numeric_id, expected_bill) in zip(history, cases):
-        assert abs(keypair_alice.decrypt_scalar_b64(row["total_ct"]) - expected_bill) < 1.0
-        meta = keypair_alice.decrypt_vector_b64(row["meta_ct"])
-        assert round(meta[0]) == 1
-        assert round(meta[1]) == quantity
-        assert round(meta[2]) == numeric_id
-
-def test_u06_insufficient_balance_deducts_into_negative(
-    client: TestClient,
-    keypair_alice: ClientCKKSHelper,
-) -> None:
-    """U06: a bill above the balance is still applied; the client decrypts a negative balance."""
-    _activate_account(client, "alice", keypair_alice)
-    assert (
-        client.post(
-            "/topup",
-            json={"user_id": "alice", "amount_ct": keypair_alice.encrypt_scalar_b64(10_000)},
-        ).status_code
-        == 200
-    )
-
-    response = client.post(
-        "/transact",
-        json={
-            "user_id": "alice",
-            "product_id": "PRD-001",
-            "discount_code": None,
-            "quantity_ct": keypair_alice.encrypt_scalar_b64(2),
-            "meta_ct": keypair_alice.encrypt_metadata_b64(1, 2, 0),
-        },
-    )
-    assert response.status_code == 200, response.text
-    body = response.json()
-
-    bill = keypair_alice.decrypt_scalar_b64(body["total_ct"])
-    balance = keypair_alice.decrypt_scalar_b64(body["balance_ct"])
-    assert abs(bill - 25_000.0) < 1.0
-    assert abs(balance - (-15_000.0)) < 1.0
-    assert balance < 0
-
-    history = client.get("/transactions/alice").json()["transactions"]
-    assert len(history) == 1
-    assert abs(keypair_alice.decrypt_scalar_b64(history[0]["total_ct"]) - 25_000.0) < 1.0
-
+# Endpoint /multiply untuk U07: hasil ciphertext dikembalikan tanpa mengubah
+# balance atau history.
 def test_multiply_endpoint_returns_ciphertext_without_changing_store(
     client: TestClient,
     keypair_alice: ClientCKKSHelper,
@@ -893,76 +949,3 @@ def test_multiply_endpoint_returns_ciphertext_without_changing_store(
     )
     assert mismatched_slots.status_code == 400
     assert mismatched_slots.json()["error"]["code"] == "INVALID_CRYPTO_ARTIFACT"
-
-
-def test_u07_multiplication_depth_limit_without_bootstrapping() -> None:
-    """U07: multiply until the profile-B modulus is exhausted; record level and scale per stage."""
-    profile = CKKS_PROFILES[CKKSProfileName.PROFILE_B]
-    context = ts.context(
-        ts.SCHEME_TYPE.CKKS,
-        poly_modulus_degree=profile.poly_modulus_degree,
-        coeff_mod_bit_sizes=list(profile.coeff_mod_bit_sizes),
-    )
-    context.global_scale = profile.global_scale
-    context.generate_relin_keys()
-
-    value = ts.ckks_vector(context, [1.5])
-    stages: list[dict[str, float]] = []
-    failure: Exception | None = None
-
-    for step in range(1, 20):
-        try:
-            value = value * value
-        except Exception as exc:  # noqa: BLE001 - the library rejects the exhausted level
-            failure = exc
-            break
-        ct = value.ciphertext()[0]
-        stages.append(
-            {
-                "step": step,
-                "level": ct.coeff_modulus_size(),
-                "scale": ct.scale,
-                "decrypted": value.decrypt()[0],
-            }
-        )
-
-    assert failure is not None, "multiplication should fail once the modulus chain is exhausted"
-    assert len(stages) == profile.max_multiplicative_depth
-    assert [stage["level"] for stage in stages] == [5, 4, 3, 2, 1]
-    assert all(abs(stage["scale"] - profile.global_scale) < 1.0 for stage in stages)
-    assert abs(stages[0]["decrypted"] - 1.5**2) < 1e-2
-    assert abs(stages[2]["decrypted"] - 1.5**8) < 1.0
-
-
-def test_u09_foreign_relinearization_key_breaks_decryption(
-    keypair_alice: ClientCKKSHelper,
-    keypair_bob: ClientCKKSHelper,
-) -> None:
-    """U09: evaluating with another key pair's context yields values Alice cannot decrypt correctly."""
-    bob_public_bytes = base64.b64decode(keypair_bob.export_public_context_b64())
-    bob_public_context = load_and_validate_public_context(bob_public_bytes)
-
-    balance_ct = base64.b64decode(keypair_alice.encrypt_scalar_b64(100_000))
-    quantity_ct = base64.b64decode(keypair_alice.encrypt_scalar_b64(2))
-    meta_ct = base64.b64decode(keypair_alice.encrypt_metadata_b64(1, 2, 1))
-
-    try:
-        result = evaluate_transaction(
-            bob_public_context,
-            balance_ct,
-            quantity_ct,
-            meta_ct,
-            unit_price=12_500,
-            discount_percent=0.10,
-            discount_amount=500,
-        )
-    except Exception:  # noqa: BLE001 - a library rejection is also an acceptable outcome
-        return
-
-    total_b64 = base64.b64encode(result.total_bill_ct_bytes).decode("ascii")
-    balance_b64 = base64.b64encode(result.new_balance_ct_bytes).decode("ascii")
-    decrypted_total = keypair_alice.decrypt_scalar_b64(total_b64)
-    decrypted_balance = keypair_alice.decrypt_scalar_b64(balance_b64)
-
-    assert abs(decrypted_total - 22_000.0) > 1_000.0
-    assert abs(decrypted_balance - 78_000.0) > 1_000.0
