@@ -94,10 +94,10 @@ Variabel di `backend/.env`:
 URL backend untuk frontend dapat diubah lewat `VITE_SERVER_URL` dan `VITE_CLIENT_URL` (default: `http://localhost:8000` dan `http://localhost:8001`).
 
 ## Dokumentasi API (Bonus)
-Server: https://csans13.github.io/homomorphic-ecommerce-ckks
+Server: https://csans13.github.io/homomorphic-ecommerce-ckks  
 Client crypto service: https://csans13.github.io/homomorphic-ecommerce-ckks/client.html
 
-Server (Local): `http://localhost:8000/docs`
+Server (Local): `http://localhost:8000/docs`  
 Client crypto service (Local): `http://localhost:8001/docs`
 
 OpenAPI contract ada di [`docs/api/openapi.yaml`](docs/api/openapi.yaml) (server) dan [`docs/api/client.openapi.yaml`](docs/api/client.openapi.yaml) (client service). Keduanya dihasilkan dari aplikasi FastAPI. Update:
