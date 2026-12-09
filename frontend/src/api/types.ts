@@ -24,6 +24,14 @@ export interface KeySlot {
   poly_modulus_degree: number
 }
 
+export interface KeyGenerationJob {
+  job_id: string
+  status: 'queued' | 'running' | 'completed' | 'failed'
+  stage: string
+  detail?: string | null
+  bundle?: PublicKeyBundle | null
+}
+
 // POST /activate
 export interface ActivationPayload {
   user_id: string
@@ -58,6 +66,29 @@ export interface TopupPayload {
 
 export interface TopupResponse extends BalanceResponse {
   eval_timing_ms?: Record<string, number>
+}
+
+export interface MultiplyPayload {
+  user_id: string
+  left_ct: Ciphertext
+  right_ct: Ciphertext
+}
+
+export interface CiphertextInfo {
+  slots: number
+  poly_modulus_degree: number
+  coeff_modulus_size: number
+  ciphertext_poly_size: number
+  scale: number
+}
+
+export interface MultiplyResponse {
+  user_id: string
+  result_ct: Ciphertext
+  left_info: CiphertextInfo
+  right_info: CiphertextInfo
+  result_info: CiphertextInfo
+  eval_timing_ms: number
 }
 
 // POST /transact

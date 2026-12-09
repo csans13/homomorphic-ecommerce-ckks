@@ -824,7 +824,6 @@ def test_u05_discount_percent_fixed_and_combined_with_history(
         assert round(meta[1]) == quantity
         assert round(meta[2]) == numeric_id
 
-
 def test_u06_insufficient_balance_deducts_into_negative(
     client: TestClient,
     keypair_alice: ClientCKKSHelper,
@@ -861,6 +860,39 @@ def test_u06_insufficient_balance_deducts_into_negative(
     history = client.get("/transactions/alice").json()["transactions"]
     assert len(history) == 1
     assert abs(keypair_alice.decrypt_scalar_b64(history[0]["total_ct"]) - 25_000.0) < 1.0
+
+def test_multiply_endpoint_returns_ciphertext_without_changing_store(
+    client: TestClient,
+    keypair_alice: ClientCKKSHelper,
+) -> None:
+    _activate_account(client, "alice", keypair_alice)
+    balance_before = client.get("/balance/alice").json()
+    history_before = client.get("/transactions/alice").json()["transactions"]
+    left_ct = keypair_alice.encrypt_scalar_b64(1.5)
+    right_ct = keypair_alice.encrypt_scalar_b64(2.0)
+
+    response = client.post(
+        "/multiply",
+        json={"user_id": "alice", "left_ct": left_ct, "right_ct": right_ct},
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert abs(keypair_alice.decrypt_scalar_b64(result["result_ct"]) - 3.0) < 0.01
+    assert result["result_info"]["coeff_modulus_size"] < result["left_info"]["coeff_modulus_size"]
+    assert result["eval_timing_ms"] >= 0
+    assert client.get("/balance/alice").json() == balance_before
+    assert client.get("/transactions/alice").json()["transactions"] == history_before
+
+    mismatched_slots = client.post(
+        "/multiply",
+        json={
+            "user_id": "alice",
+            "left_ct": left_ct,
+            "right_ct": keypair_alice.encrypt_metadata_b64(1, 2.0),
+        },
+    )
+    assert mismatched_slots.status_code == 400
+    assert mismatched_slots.json()["error"]["code"] == "INVALID_CRYPTO_ARTIFACT"
 
 
 def test_u07_multiplication_depth_limit_without_bootstrapping() -> None:

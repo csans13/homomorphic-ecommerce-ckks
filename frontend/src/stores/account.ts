@@ -142,10 +142,20 @@ export const useAccountStore = defineStore('account', () => {
   async function activate(id: string, profile: ProfileName): Promise<void> {
     loading.value = true
     error.value = null
-    status.value = null
+    status.value = `Menyiapkan key profil ${profile} di client service.`
     try {
       setUserId(id)
-      const bundle = await client.generateKeys(profile, userId.value)
+      const bundle = await client.generateKeys(profile, userId.value, (stage) => {
+        const stageLabels: Record<string, string> = {
+          starting: 'menyiapkan worker',
+          generating_keys: 'membuat key kriptografi (dapat memerlukan beberapa menit)',
+          saving_secret_context: 'menyimpan konteks rahasia secara lokal',
+          serializing_public_context: 'menyiapkan public context',
+          completed: 'selesai',
+          failed: 'gagal',
+        }
+        status.value = `Pembuatan key profil ${profile}: ${stageLabels[stage] ?? stage}.`
+      })
       applyBundle(bundle)
       await refreshKeySlots()
       const zeroCt = await client.encrypt([0], userId.value)

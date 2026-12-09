@@ -16,6 +16,7 @@ const store = useAccountStore()
       <RouterLink to="/balance">Saldo</RouterLink>
       <RouterLink to="/topup">Topup</RouterLink>
       <RouterLink to="/transact">Transaksi</RouterLink>
+      <RouterLink to="/multiply">Perkalian bebas</RouterLink>
       <RouterLink to="/history">Riwayat</RouterLink>
     </nav>
     <div class="who">

@@ -13,22 +13,17 @@ from typing import Any
 
 import tenseal as ts
 
-
 class CryptoValidationError(ValueError):
-
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
-
 
 class EvaluationError(ValueError):
-
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
-
 
 @dataclass(frozen=True)
 class CiphertextInspectInfo:
@@ -38,13 +33,11 @@ class CiphertextInspectInfo:
     ciphertext_poly_size: int
     scale: float
 
-
 @dataclass(frozen=True)
 class TopupEvalResult:
     new_balance_ct_bytes: bytes
     timing_ms: dict[str, float]
     balance_info: CiphertextInspectInfo
-
 
 @dataclass(frozen=True)
 class TransactEvalResult:
@@ -54,6 +47,13 @@ class TransactEvalResult:
     bill_info: CiphertextInspectInfo
     balance_info: CiphertextInspectInfo
 
+@dataclass(frozen=True)
+class MultiplyEvalResult:
+    result_ct_bytes: bytes
+    left_info: CiphertextInspectInfo
+    right_info: CiphertextInspectInfo
+    result_info: CiphertextInspectInfo
+    timing_ms: float
 
 def nearest_rank_percentile(values: list[float], percentile: float = 0.95) -> float:
     if not values:
@@ -61,7 +61,6 @@ def nearest_rank_percentile(values: list[float], percentile: float = 0.95) -> fl
     sorted_vals = sorted(values)
     idx = max(1, math.ceil(percentile * len(sorted_vals))) - 1
     return sorted_vals[min(idx, len(sorted_vals) - 1)]
-
 
 def summarize_samples_ms(samples: list[float]) -> dict[str, float | int]:
     if not samples:
@@ -80,10 +79,8 @@ def summarize_samples_ms(samples: list[float]) -> dict[str, float | int]:
         "max_ms": round(max(samples), 6),
     }
 
-
 @dataclass
 class ServerEvalMetrics:
-
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     topup_samples: dict[str, list[float]] = field(
         default_factory=lambda: {
@@ -101,26 +98,22 @@ class ServerEvalMetrics:
             "total_eval_ms": [],
         }
     )
-
     def record_topup(self, timing_ms: dict[str, float]) -> None:
         with self._lock:
             for key, bucket in self.topup_samples.items():
                 if key in timing_ms:
                     bucket.append(float(timing_ms[key]))
-
     def record_transact(self, timing_ms: dict[str, float]) -> None:
         with self._lock:
             for key, bucket in self.transact_samples.items():
                 if key in timing_ms:
                     bucket.append(float(timing_ms[key]))
-
     def reset(self) -> None:
         with self._lock:
             for bucket in self.topup_samples.values():
                 bucket.clear()
             for bucket in self.transact_samples.values():
                 bucket.clear()
-
     def summary(self) -> dict[str, Any]:
         with self._lock:
             return {
@@ -136,17 +129,14 @@ class ServerEvalMetrics:
                 },
             }
 
-
 EVAL_METRICS = ServerEvalMetrics()
 
 _CTX_CACHE_LOCK = threading.Lock()
 _CTX_CACHE: OrderedDict[bytes, ts.Context] = OrderedDict()
 _CTX_CACHE_MAX = 32
 
-
 def encode_base64(raw: bytes) -> str:
     return base64.b64encode(raw).decode("ascii")
-
 
 def decode_base64_strict(encoded: Any, *, field_name: str = "payload") -> bytes:
     if not isinstance(encoded, str) or not encoded:
@@ -174,7 +164,6 @@ def decode_base64_strict(encoded: Any, *, field_name: str = "payload") -> bytes:
         )
     return raw
 
-
 def inspect_vector(vec: ts.CKKSVector) -> CiphertextInspectInfo:
     cts = vec.ciphertext()
     if not cts:
@@ -191,7 +180,6 @@ def inspect_vector(vec: ts.CKKSVector) -> CiphertextInspectInfo:
         scale=float(ct0.scale),
     )
 
-
 def load_and_validate_public_context(
     context_bytes: bytes,
     *,
@@ -202,7 +190,6 @@ def load_and_validate_public_context(
             "INVALID_CRYPTO_ARTIFACT",
             "Public context bytes cannot be empty.",
         )
-
     digest = hashlib.sha256(context_bytes).digest() if use_cache else b""
     if use_cache:
         with _CTX_CACHE_LOCK:
@@ -210,7 +197,6 @@ def load_and_validate_public_context(
             if cached is not None:
                 _CTX_CACHE.move_to_end(digest)
                 return cached
-
     try:
         ctx = ts.context_from(context_bytes)
     except Exception as exc:
@@ -218,7 +204,6 @@ def load_and_validate_public_context(
             "INVALID_CRYPTO_ARTIFACT",
             f"Failed to deserialize TenSEAL context: {exc}",
         ) from exc
-
     if ctx.is_private() or ctx.has_secret_key():
         raise CryptoValidationError(
             "SECRET_KEY_FORBIDDEN",
@@ -240,9 +225,7 @@ def load_and_validate_public_context(
             _CTX_CACHE.move_to_end(digest)
             while len(_CTX_CACHE) > _CTX_CACHE_MAX:
                 _CTX_CACHE.popitem(last=False)
-
     return ctx
-
 
 def serialize_server_public_context(pub_ctx: ts.Context) -> bytes:
     if pub_ctx.is_private() or pub_ctx.has_secret_key():
@@ -263,7 +246,6 @@ def serialize_server_public_context(pub_ctx: ts.Context) -> bytes:
         while len(_CTX_CACHE) > _CTX_CACHE_MAX:
             _CTX_CACHE.popitem(last=False)
     return raw
-
 
 def load_and_validate_vector(
     pub_ctx: ts.Context,
@@ -318,13 +300,11 @@ def load_and_validate_vector(
         )
     return vec, info
 
-
 def _align_vector_scale_if_close(target: ts.CKKSVector, reference_scale: float) -> None:
     for ct in target.ciphertext():
         current = float(ct.scale)
         if current > 0 and abs(current - reference_scale) / reference_scale < 0.01:
             ct.scale = reference_scale
-
 
 def evaluate_topup(
     pub_ctx: ts.Context,
@@ -376,6 +356,48 @@ def evaluate_topup(
         balance_info=new_info,
     )
 
+def evaluate_multiplication(
+    pub_ctx: ts.Context,
+    left_ct_bytes: bytes,
+    right_ct_bytes: bytes,
+    *,
+    expected_poly_modulus_degree: int | None = None,
+) -> MultiplyEvalResult:
+    left, left_info = load_and_validate_vector(
+        pub_ctx,
+        left_ct_bytes,
+        field_name="left_ct",
+        expected_poly_modulus_degree=expected_poly_modulus_degree,
+    )
+    right, right_info = load_and_validate_vector(
+        pub_ctx,
+        right_ct_bytes,
+        field_name="right_ct",
+        expected_poly_modulus_degree=expected_poly_modulus_degree,
+    )
+    if left_info.slots != right_info.slots:
+        raise CryptoValidationError(
+            "INVALID_CRYPTO_ARTIFACT",
+            "Ciphertexts must contain the same number of slots.",
+        )
+    try:
+        _align_vector_scale_if_close(left, pub_ctx.global_scale)
+        _align_vector_scale_if_close(right, pub_ctx.global_scale)
+        started = time.perf_counter_ns()
+        result = left * right
+        timing_ms = (time.perf_counter_ns() - started) / 1_000_000.0
+    except Exception as exc:
+        raise EvaluationError(
+            "EVALUATION_FAILED",
+            f"Homomorphic multiplication failed: {exc}",
+        ) from exc
+    return MultiplyEvalResult(
+        result_ct_bytes=result.serialize(),
+        left_info=left_info,
+        right_info=right_info,
+        result_info=inspect_vector(result),
+        timing_ms=round(timing_ms, 6),
+    )
 
 def evaluate_transaction(
     pub_ctx: ts.Context,
@@ -430,7 +452,6 @@ def evaluate_transaction(
                 f"(coeff_modulus_size={q_info.coeff_modulus_size}, need >= 3 for 2 multiplications)."
             ),
         )
-
     try:
         t_start = time.perf_counter_ns()
 

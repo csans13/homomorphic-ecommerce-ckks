@@ -1,13 +1,42 @@
 import { CLIENT_URL, fetchJson } from './http'
-import type { Ciphertext, ExportBundle, KeySlot, ProfileName, PublicKeyBundle } from './types'
+import type {
+  Ciphertext,
+  ExportBundle,
+  KeyGenerationJob,
+  KeySlot,
+  ProfileName,
+  PublicKeyBundle,
+} from './types'
 
 /** Local client service (holds the secret keys). */
 
-export function generateKeys(profile: ProfileName, userId?: string): Promise<PublicKeyBundle> {
-  return fetchJson<PublicKeyBundle>(`${CLIENT_URL}/keys/generate`, {
+export async function generateKeys(
+  profile: ProfileName,
+  userId: string | undefined,
+  onStage: (stage: string) => void,
+): Promise<PublicKeyBundle> {
+  const started = await fetchJson<KeyGenerationJob>(`${CLIENT_URL}/keys/generate/jobs`, {
     method: 'POST',
     body: JSON.stringify({ profile, user_id: userId ?? null }),
   })
+  onStage(started.stage)
+
+  let job = started
+  while (job.status !== 'completed' && job.status !== 'failed') {
+    await new Promise((resolve) => window.setTimeout(resolve, 1000))
+    job = await fetchJson<KeyGenerationJob>(
+      `${CLIENT_URL}/keys/generate/jobs/${encodeURIComponent(started.job_id)}`,
+    )
+    onStage(job.stage)
+  }
+
+  if (job.status === 'failed') {
+    throw new Error(job.detail ?? 'Pembuatan key gagal di client service.')
+  }
+  if (!job.bundle) {
+    throw new Error('Client service menyelesaikan keygen tanpa mengembalikan public context.')
+  }
+  return job.bundle
 }
 
 export function getPublicKeys(userId?: string): Promise<PublicKeyBundle> {

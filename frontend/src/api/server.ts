@@ -5,6 +5,8 @@ import type {
   BalanceResponse,
   CatalogProduct,
   HistoryItem,
+  MultiplyPayload,
+  MultiplyResponse,
   TopupPayload,
   TopupResponse,
   TransactPayload,
@@ -38,6 +40,13 @@ export function getBalance(userId: string): Promise<BalanceResponse | null> {
 
 export function topup(payload: TopupPayload): Promise<TopupResponse | null> {
   return fetchJson<TopupResponse | null>(`${SERVER_URL}/topup`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function multiply(payload: MultiplyPayload): Promise<MultiplyResponse> {
+  return fetchJson<MultiplyResponse>(`${SERVER_URL}/multiply`, {
     method: 'POST',
     body: JSON.stringify(payload),
   })

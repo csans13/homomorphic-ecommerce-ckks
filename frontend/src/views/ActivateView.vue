@@ -35,6 +35,7 @@ async function onImportFile(event: Event): Promise<void> {
   } catch {
     // A bare Base64 file is accepted as well.
   }
+  store.setUserId(userId.value)
   await store.importSecretBundle(secretContextB64)
   input.value = ''
 }
@@ -76,6 +77,21 @@ async function onImportFile(event: Event): Promise<void> {
       <strong>{{ store.keySlots.length === 0 ? 'belum ada' : store.keySlots.map((slot) => slot.user_id).join(', ') }}</strong>
       . Tiap user id punya pasangan key sendiri, jadi dua akun bisa didemokan tanpa saling menimpa.
     </p>
+    <div class="row">
+      <button class="secondary" type="button" :disabled="store.loading" @click="fileInput?.click()">
+        Import secret bundle
+      </button>
+      <input
+        ref="fileInput"
+        type="file"
+        accept="application/json,.json,.txt"
+        style="display: none"
+        @change="onImportFile"
+      />
+      <span class="muted">
+        Pilih User ID tujuan di atas, lalu impor bundle untuk memulihkan kunci dan membuka saldo/riwayat lama.
+      </span>
+    </div>
     <StoreFeedback />
   </section>
 
@@ -96,16 +112,6 @@ async function onImportFile(event: Event): Promise<void> {
       <button class="secondary" type="button" :disabled="!store.hasLocalKeys" @click="store.exportSecretBundle()">
         Export secret bundle untuk {{ store.userId }}
       </button>
-      <button class="secondary" type="button" :disabled="store.loading" @click="fileInput?.click()">
-        Import secret bundle
-      </button>
-      <input
-        ref="fileInput"
-        type="file"
-        accept="application/json,.json,.txt"
-        style="display: none"
-        @change="onImportFile"
-      />
       <span class="muted">
         Export/import berlaku untuk user aktif ({{ store.userId }}); file hasil export memuat
         secret key, jadi simpan offline dan jangan pernah dikirim ke server toko.

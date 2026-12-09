@@ -4,6 +4,7 @@ Layanan:
 - Activate:     POST /activate
 - CheckBalance: GET  /balance/{user_id}
 - Topup:        POST /topup
+- Multiply:     POST /multiply
 - Transact:     POST /transact
 - GetTransact:  GET  /transactions/{user_id}
 - GetCatalog:   GET  /catalog
@@ -30,10 +31,12 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StrictInt, Stri
 from app.db import get_connection, immediate_transaction, init_db
 from app.server.evaluate import (
     EVAL_METRICS,
+    CiphertextInspectInfo,
     CryptoValidationError,
     EvaluationError,
     decode_base64_strict,
     encode_base64,
+    evaluate_multiplication,
     evaluate_topup,
     evaluate_transaction,
     load_and_validate_public_context,
@@ -41,7 +44,6 @@ from app.server.evaluate import (
     serialize_server_public_context,
 )
 from scripts.seed import seed_catalog
-
 
 class StoreAPIError(Exception):
     """Structured HTTP error matching `backend/CONTRACT.md`."""
@@ -52,7 +54,6 @@ class StoreAPIError(Exception):
         self.code = code
         self.message = message
 
-
 def _build_cors_origins() -> list[str]:
     default_origins = ["http://localhost:5173", "http://127.0.0.1:5173"]
     extra = os.getenv("CORS_ORIGINS", "")
@@ -61,7 +62,6 @@ def _build_cors_origins() -> list[str]:
         if origin and origin not in default_origins:
             default_origins.append(origin)
     return default_origins
-
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
@@ -75,7 +75,6 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         if count == 0:
             seed_catalog()
     yield
-
 
 app = FastAPI(
     title="CKKS Store Server",
@@ -92,7 +91,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-
 def _error_response(status_code: int, code: str, message: str) -> JSONResponse:
     return JSONResponse(
         status_code=status_code,
@@ -105,21 +103,17 @@ def _error_response(status_code: int, code: str, message: str) -> JSONResponse:
         },
     )
 
-
 @app.exception_handler(StoreAPIError)
 async def handle_store_api_error(_: Request, exc: StoreAPIError) -> JSONResponse:
     return _error_response(exc.status_code, exc.code, exc.message)
-
 
 @app.exception_handler(CryptoValidationError)
 async def handle_crypto_validation_error(_: Request, exc: CryptoValidationError) -> JSONResponse:
     return _error_response(400, exc.code, exc.message)
 
-
 @app.exception_handler(EvaluationError)
 async def handle_evaluation_error(_: Request, exc: EvaluationError) -> JSONResponse:
     return _error_response(400, exc.code, exc.message)
-
 
 @app.exception_handler(RequestValidationError)
 async def handle_request_validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
@@ -132,11 +126,9 @@ async def handle_request_validation_error(_: Request, exc: RequestValidationErro
     detail_msg = "; ".join(summaries) if summaries else "Invalid request payload."
     return _error_response(400, "INVALID_PAYLOAD", detail_msg)
 
-
 # ---------------------------------------------------------------------------
 # Skema Pydantic (disesuaikan dengan `frontend/src/api/types.ts`)
 # ---------------------------------------------------------------------------
-
 
 class DiscountCodeOut(BaseModel):
     code: str
@@ -144,14 +136,12 @@ class DiscountCodeOut(BaseModel):
     percent: float
     amount: int
 
-
 class CatalogProductOut(BaseModel):
     product_id: str
     numeric_id: int
     name: str
     unit_price: int
     discount_codes: list[DiscountCodeOut]
-
 
 class ActivateRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
@@ -169,7 +159,6 @@ class ActivateRequest(BaseModel):
         validation_alias=AliasChoices("balance_ct", "initial_balance_ct")
     )
 
-
 class ActivateResponse(BaseModel):
     user_id: str
     status: str
@@ -177,18 +166,15 @@ class ActivateResponse(BaseModel):
     balance_ct: str
     activated_at: str
 
-
 class BalanceResponse(BaseModel):
     user_id: str
     balance_ct: str
     version: int
     updated_at: str
 
-
 class TopupRequest(BaseModel):
     user_id: StrictStr
     amount_ct: StrictStr
-
 
 class TopupResponse(BaseModel):
     user_id: str
@@ -196,6 +182,25 @@ class TopupResponse(BaseModel):
     version: int
     eval_timing_ms: dict[str, float]
 
+class MultiplyRequest(BaseModel):
+    user_id: StrictStr
+    left_ct: StrictStr
+    right_ct: StrictStr
+
+class CiphertextInfoResponse(BaseModel):
+    slots: int
+    poly_modulus_degree: int
+    coeff_modulus_size: int
+    ciphertext_poly_size: int
+    scale: float
+
+class MultiplyResponse(BaseModel):
+    user_id: str
+    result_ct: str
+    left_info: CiphertextInfoResponse
+    right_info: CiphertextInfoResponse
+    result_info: CiphertextInfoResponse
+    eval_timing_ms: float
 
 class TransactRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
@@ -208,7 +213,6 @@ class TransactRequest(BaseModel):
         validation_alias=AliasChoices("meta_ct", "metadata_ct")
     )
 
-
 class TransactResponse(BaseModel):
     tx_id: str
     user_id: str
@@ -217,7 +221,6 @@ class TransactResponse(BaseModel):
     balance_ct: str
     eval_timing_ms: dict[str, float]
 
-
 class TransactionHistoryItem(BaseModel):
     tx_id: str
     user_seq: int
@@ -225,16 +228,13 @@ class TransactionHistoryItem(BaseModel):
     total_ct: str
     created_at: str
 
-
 class TransactionHistoryResponse(BaseModel):
     user_id: str
     transactions: list[TransactionHistoryItem]
 
-
 # ---------------------------------------------------------------------------
 # Internal Helpers
 # ---------------------------------------------------------------------------
-
 
 def _require_non_blank(value: str, field_name: str) -> str:
     cleaned = value.strip()
@@ -247,7 +247,6 @@ def _require_non_blank(value: str, field_name: str) -> str:
             f"Field '{field_name}' must not contain leading or trailing whitespace.",
         )
     return cleaned
-
 
 def _fetch_active_user_bundle(conn: sqlite3.Connection, user_id: str) -> sqlite3.Row:
     row = conn.execute(
@@ -274,11 +273,9 @@ def _fetch_active_user_bundle(conn: sqlite3.Connection, user_id: str) -> sqlite3
         raise StoreAPIError(404, "USER_NOT_FOUND", f"User '{user_id}' is not activated.")
     return row
 
-
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
-
 
 @app.post("/activate", response_model=ActivateResponse, status_code=201, tags=["store"])
 def activate(payload: ActivateRequest) -> dict[str, Any]:
@@ -299,7 +296,6 @@ def activate(payload: ActivateRequest) -> dict[str, Any]:
         field_name="balance_ct",
         min_slots=1,
     )
-
     actual_poly_degree = balance_info.poly_modulus_degree
     if payload.poly_modulus_degree is not None and payload.poly_modulus_degree != actual_poly_degree:
         raise CryptoValidationError(
@@ -309,7 +305,6 @@ def activate(payload: ActivateRequest) -> dict[str, Any]:
                 f"serialized context/ciphertext ({actual_poly_degree})."
             ),
         )
-
     coeff_bits = payload.coeff_mod_bit_sizes
     if coeff_bits is not None:
         if len(coeff_bits) < 3 or any(b <= 0 for b in coeff_bits):
@@ -408,7 +403,6 @@ def activate(payload: ActivateRequest) -> dict[str, Any]:
         "activated_at": activated_row["activated_at"],
     }
 
-
 @app.get("/balance/{user_id}", response_model=BalanceResponse, tags=["store"])
 def check_balance(user_id: str) -> dict[str, Any]:
     """Return `user_id` and latest encrypted balance `balance_ct` (Base64)."""
@@ -425,7 +419,6 @@ def check_balance(user_id: str) -> dict[str, Any]:
         "version": int(row["version"]),
         "updated_at": row["updated_at"],
     }
-
 
 @app.post("/topup", response_model=TopupResponse, tags=["store"])
 def topup(payload: TopupRequest) -> dict[str, Any]:
@@ -453,7 +446,6 @@ def topup(payload: TopupRequest) -> dict[str, Any]:
             """,
             (eval_res.new_balance_ct_bytes, new_version, user_id),
         )
-
     return {
         "user_id": user_id,
         "balance_ct": encode_base64(eval_res.new_balance_ct_bytes),
@@ -461,6 +453,42 @@ def topup(payload: TopupRequest) -> dict[str, Any]:
         "eval_timing_ms": eval_res.timing_ms,
     }
 
+@app.post("/multiply", response_model=MultiplyResponse, tags=["crypto"])
+def multiply(payload: MultiplyRequest) -> dict[str, Any]:
+    """Multiply two ciphertexts for an active account without persisting the result."""
+    user_id = _require_non_blank(payload.user_id, "user_id")
+    left_bytes = decode_base64_strict(payload.left_ct, field_name="left_ct")
+    right_bytes = decode_base64_strict(payload.right_ct, field_name="right_ct")
+
+    conn = get_connection()
+    try:
+        user_row = _fetch_active_user_bundle(conn, user_id)
+    finally:
+        conn.close()
+
+    pub_ctx = load_and_validate_public_context(bytes(user_row["params_blob"]))
+    result = evaluate_multiplication(
+        pub_ctx,
+        left_bytes,
+        right_bytes,
+        expected_poly_modulus_degree=int(user_row["poly_modulus_degree"]),
+    )
+    def info_payload(info: CiphertextInspectInfo) -> dict[str, int | float]:
+        return {
+            "slots": info.slots,
+            "poly_modulus_degree": info.poly_modulus_degree,
+            "coeff_modulus_size": info.coeff_modulus_size,
+            "ciphertext_poly_size": info.ciphertext_poly_size,
+            "scale": info.scale,
+        }
+    return {
+        "user_id": user_id,
+        "result_ct": encode_base64(result.result_ct_bytes),
+        "left_info": info_payload(result.left_info),
+        "right_info": info_payload(result.right_info),
+        "result_info": info_payload(result.result_info),
+        "eval_timing_ms": result.timing_ms,
+    }
 
 @app.post("/transact", response_model=TransactResponse, tags=["store"])
 def transact(payload: TransactRequest) -> dict[str, Any]:
@@ -565,7 +593,6 @@ def transact(payload: TransactRequest) -> dict[str, Any]:
         "eval_timing_ms": eval_res.timing_ms,
     }
 
-
 @app.get("/transactions/{user_id}", response_model=TransactionHistoryResponse, tags=["store"])
 def get_transact(user_id: str) -> dict[str, Any]:
     """Return daftar riwayat transaksi (`tx_id`, `meta_ct`, `total_ct`) terurut `user_seq`."""
@@ -589,7 +616,6 @@ def get_transact(user_id: str) -> dict[str, Any]:
         ).fetchall()
     finally:
         conn.close()
-
     return {
         "user_id": cleaned_user_id,
         "transactions": [
@@ -603,7 +629,6 @@ def get_transact(user_id: str) -> dict[str, Any]:
             for row in tx_rows
         ],
     }
-
 
 @app.get("/catalog", response_model=list[CatalogProductOut], tags=["catalog"])
 def get_catalog() -> list[dict[str, Any]]:
@@ -628,7 +653,6 @@ def get_catalog() -> list[dict[str, Any]]:
         ).fetchall()
     finally:
         conn.close()
-
     discounts_list = [
         {
             "code": d["code"],
@@ -638,7 +662,6 @@ def get_catalog() -> list[dict[str, Any]]:
         }
         for d in discount_rows
     ]
-
     return [
         {
             "product_id": p["product_id"],
@@ -650,12 +673,10 @@ def get_catalog() -> list[dict[str, Any]]:
         for p in product_rows
     ]
 
-
 @app.get("/metrics/eval", tags=["metrics"])
 def get_eval_metrics() -> dict[str, Any]:
     """Return server-side homomorphic Add/Sub/Mult timing statistics (median & nearest-rank P95)."""
     return EVAL_METRICS.summary()
-
 
 @app.post("/metrics/eval/reset", tags=["metrics"])
 def reset_eval_metrics() -> dict[str, str]:

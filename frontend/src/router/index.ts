@@ -24,6 +24,11 @@ const router = createRouter({
       component: () => import('../views/TransactView.vue'),
     },
     {
+      path: '/multiply',
+      name: 'multiply',
+      component: () => import('../views/MultiplyView.vue'),
+    },
+    {
       path: '/history',
       name: 'history',
       component: () => import('../views/HistoryView.vue'),
