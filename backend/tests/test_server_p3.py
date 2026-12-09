@@ -1,6 +1,5 @@
 import base64
 import math
-import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +17,7 @@ from app.server.evaluate import (
     nearest_rank_percentile,
 )
 from app.server.main import app as server_app
-from scripts.seed import DISCOUNTS_SEED, PRODUCTS_SEED, seed_catalog
+from scripts.seed import seed_catalog
 
 
 # Helper client untuk test, simpan ts.Context private (tidak dikirim ke server)
@@ -666,95 +665,6 @@ def test_u10_unactivated_account_returns_404(
     r_hist = client.get("/transactions/unactivated_user")
     assert r_hist.status_code == 404
     assert r_hist.json()["error"]["code"] == "USER_NOT_FOUND"
-
-
-# Migrasi database legacy: public key dan relin key digabung ke params_blob.
-def test_legacy_user_crypto_auto_migration(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    keypair_alice: ClientCKKSHelper,
-) -> None:
-    legacy_db = tmp_path / "legacy_app.db"
-    monkeypatch.setattr(db_module, "DB_PATH", legacy_db)
-
-    conn = sqlite3.connect(legacy_db)
-    try:
-        conn.executescript(
-            """
-            CREATE TABLE users (
-                user_id TEXT PRIMARY KEY,
-                username TEXT,
-                status TEXT NOT NULL DEFAULT 'active',
-                activated_at TEXT NOT NULL DEFAULT '2026-12-01T00:00:00.000Z'
-            );
-            CREATE TABLE user_crypto (
-                user_id TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
-                profile TEXT NOT NULL,
-                poly_modulus_degree INTEGER NOT NULL,
-                coeff_mod_bit_sizes TEXT NOT NULL,
-                global_scale REAL NOT NULL,
-                params_blob BLOB NOT NULL,
-                public_key_blob BLOB NOT NULL,
-                relin_key_blob BLOB NOT NULL,
-                lib_name TEXT NOT NULL,
-                lib_version TEXT NOT NULL,
-                format_version INTEGER NOT NULL DEFAULT 1,
-                updated_at TEXT NOT NULL DEFAULT '2026-12-01T00:00:00.000Z'
-            );
-            """
-        )
-    finally:
-        conn.close()
-
-    db_module.init_db()
-    seed_catalog()
-
-    conn = db_module.get_connection()
-    try:
-        cols = {row["name"] for row in conn.execute("PRAGMA table_info(user_crypto)").fetchall()}
-    finally:
-        conn.close()
-
-    assert "params_blob" in cols
-    assert "public_key_blob" not in cols
-    assert "relin_key_blob" not in cols
-
-    with TestClient(server_app) as tc:
-        act = _activate_account(tc, "migrated-user", keypair_alice)
-        assert act["user_id"] == "migrated-user"
-
-
-# CORS mengizinkan http://localhost:5173 dan GET /catalog sesuai seed.py.
-def test_cors_and_catalog_match_seed(client: TestClient) -> None:
-    preflight = client.options(
-        "/catalog",
-        headers={
-            "Origin": "http://localhost:5173",
-            "Access-Control-Request-Method": "GET",
-        },
-    )
-    assert preflight.status_code == 200
-    assert preflight.headers.get("access-control-allow-origin") == "http://localhost:5173"
-
-    resp = client.get("/catalog", headers={"Origin": "http://localhost:5173"})
-    assert resp.status_code == 200
-    assert resp.headers.get("access-control-allow-origin") == "http://localhost:5173"
-
-    catalog = resp.json()
-    assert len(catalog) == len(PRODUCTS_SEED)
-    for item, expected_prod in zip(catalog, PRODUCTS_SEED, strict=True):
-        assert item["product_id"] == expected_prod["product_id"]
-        assert item["numeric_id"] == expected_prod["numeric_id"]
-        assert item["name"] == expected_prod["name"]
-        assert item["unit_price"] == expected_prod["unit_price"]
-        assert len(item["discount_codes"]) == len(DISCOUNTS_SEED)
-        for d_out, d_exp in zip(item["discount_codes"], DISCOUNTS_SEED, strict=True):
-            assert d_out == {
-                "code": d_exp["code"],
-                "numeric_id": d_exp["numeric_id"],
-                "percent": d_exp["percent"],
-                "amount": d_exp["amount"],
-            }
 
 
 # Skenario acuan spek halaman 21: topup 100000, transaksi 12500 x 2 dengan

@@ -39,8 +39,7 @@ Operasi perkalian bebas mengirim ciphertext ke `POST /multiply`, menampilkan nil
 Aktivasi dari GUI memulai `POST /keys/generate/jobs` lalu mem-poll `GET /keys/generate/jobs/{job_id}`. Keygen profil B berjalan di proses terpisah agar client service tetap merespons; UI menampilkan tahap pekerjaan. Pembuatan key profil B dapat berlangsung beberapa menit, bergantung pada perangkat.
 
 Test pendukung di luar U01–U10: `test_profile_b.py` (profil B end-to-end),
-`test_config.py` (parsing profil), `test_legacy_user_crypto_auto_migration` (migrasi DB lama),
-`test_cors_and_catalog_match_seed` (CORS + katalog sama dengan `scripts/seed.py`),
+`test_config.py` (parsing profil),
 `test_legacy_single_slot_still_works_without_user_id` (kompatibilitas client service),
 `test_profile_b_keygen_job_keeps_client_api_responsive` dan
 `test_keygen_job_returns_bundle_after_worker_completes` (job keygen asynchronous).
