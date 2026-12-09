@@ -94,13 +94,19 @@ Variabel di `backend/.env`:
 URL backend untuk frontend dapat diubah lewat `VITE_SERVER_URL` dan `VITE_CLIENT_URL` (default: `http://localhost:8000` dan `http://localhost:8001`).
 
 ## Dokumentasi API
+Server: https://csans13.github.io/homomorphic-ecommerce-ckks
+Client crypto service: https://csans13.github.io/homomorphic-ecommerce-ckks/client.html
 
-`https://csans13.github.io/homomorphic-ecommerce-ckks/`
+Server (Local): `http://localhost:8000/docs`
+Client crypto service (Local): `http://localhost:8001/docs`
 
-- Swagger UI server: `http://localhost:8000/docs`
-- Swagger UI client service: `http://localhost:8001/docs`
+OpenAPI contract ada di [`docs/api/openapi.yaml`](docs/api/openapi.yaml) (server) dan [`docs/api/client.openapi.yaml`](docs/api/client.openapi.yaml) (client service). Keduanya dihasilkan dari aplikasi FastAPI. Update:
 
-OpenAPI contract ada di [`docs/api/openapi.yaml`](docs/api/openapi.yaml) (server) dan [`docs/api/client.openapi.yaml`](docs/api/client.openapi.yaml) (client service). Halaman hosting [`docs/index.html`](docs/index.html) dan [`docs/client.html`](docs/client.html) memuat Swagger UI dari CDN.
+```bash
+cd backend && uv run python scripts/export_openapi.py
+```
+
+Halaman hosting [`docs/index.html`](docs/index.html) dan [`docs/client.html`](docs/client.html) memuat Swagger UI dari CDN.
 
 Halaman `docs/` di-deploy oleh [`deploy-pages.yml`](.github/workflows/deploy-pages.yml) setiap ada push ke `main` yang mengubah folder `docs/`.
 

@@ -22,6 +22,7 @@ import tenseal as ts
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StrictInt, StrictStr
 
@@ -76,7 +77,16 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
 app = FastAPI(
     title="CKKS Store Server",
     version="0.1.0",
-    description="Homomorphic E-Commerce REST API powered by TenSEAL CKKS.",
+    description=(
+        "API toko e-commerce homomorfik dengan TenSEAL CKKS. "
+        "Server hanya menerima ciphertext, tidak menyimpan secret key."
+    ),
+    openapi_tags=[
+        {"name": "store", "description": "Akun, saldo, topup, dan transaksi toko."},
+        {"name": "crypto", "description": "Operasi ciphertext tanpa mengubah state toko."},
+        {"name": "catalog", "description": "Katalog produk dan kode diskon aktif."},
+        {"name": "metrics", "description": "Statistik latensi evaluasi homomorfik."},
+    ],
     lifespan=lifespan,
 )
 
@@ -87,6 +97,32 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Ganti error 422 FastAPI jadi error 400 (karena handler return INVALID_PAYLOAD)
+def _openapi_schema() -> dict[str, Any]:
+    if app.openapi_schema:
+        return app.openapi_schema
+    schema = get_openapi(
+        title=app.title,
+        version=app.version,
+        description=app.description,
+        routes=app.routes,
+        tags=app.openapi_tags,
+    )
+    for path_item in schema.get("paths", {}).values():
+        for operation in path_item.values():
+            if not isinstance(operation, dict) or "responses" not in operation:
+                continue
+            responses = operation["responses"]
+            if "422" in responses:
+                responses.pop("422")
+                responses.setdefault(
+                    "400", {"description": "Payload tidak valid (INVALID_PAYLOAD)."}
+                )
+    app.openapi_schema = schema
+    return schema
+
+app.openapi = _openapi_schema
 
 def _error_response(status_code: int, code: str, message: str) -> JSONResponse:
     return JSONResponse(
@@ -229,6 +265,29 @@ class TransactionHistoryResponse(BaseModel):
     user_id: str
     transactions: list[TransactionHistoryItem]
 
+class ErrorDetail(BaseModel):
+    code: str
+    message: str
+
+class ErrorResponse(BaseModel):
+    error: ErrorDetail
+    detail: str
+
+_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
+    400: {
+        "model": ErrorResponse,
+        "description": "Payload, Base64, atau ciphertext tidak valid.",
+    },
+}
+
+_ERROR_RESPONSES_WITH_NOT_FOUND: dict[int | str, dict[str, Any]] = {
+    **_ERROR_RESPONSES,
+    404: {
+        "model": ErrorResponse,
+        "description": "Akun tidak ditemukan atau belum diaktifkan.",
+    },
+}
+
 # ---------------------------------------------------------------------------
 # Internal Helpers
 # ---------------------------------------------------------------------------
@@ -274,9 +333,21 @@ def _fetch_active_user_bundle(conn: sqlite3.Connection, user_id: str) -> sqlite3
 # Endpoints
 # ---------------------------------------------------------------------------
 
-@app.post("/activate", response_model=ActivateResponse, status_code=201, tags=["store"])
+@app.post(
+    "/activate",
+    response_model=ActivateResponse,
+    status_code=201,
+    tags=["store"],
+    summary="Aktivasi akun",
+    description=(
+        "Daftarkan/aktivasi ulang `user_id`: simpan konteks publik CKKS dan saldo awal terenkripsi. "
+        "Aktivasi ulang mereset saldo dan riwayat akun."
+    ),
+    responses=_ERROR_RESPONSES,
+)
 def activate(payload: ActivateRequest) -> dict[str, Any]:
-    """Register or re-activate `user_id`, store public CKKS context, and store encrypted zero balance."""
+    """Daftarkan/aktivasi ulang `user_id`: simpan konteks publik CKKS dan saldo awal terenkripsi."""
+    """"Aktivasi ulang mereset saldo dan riwayat akun."""
     user_id = _require_non_blank(payload.user_id, "user_id")
     profile = _require_non_blank(payload.profile, "profile")
 
@@ -400,9 +471,16 @@ def activate(payload: ActivateRequest) -> dict[str, Any]:
         "activated_at": activated_row["activated_at"],
     }
 
-@app.get("/balance/{user_id}", response_model=BalanceResponse, tags=["store"])
+@app.get(
+    "/balance/{user_id}",
+    response_model=BalanceResponse,
+    tags=["store"],
+    summary="Cek saldo",
+    description="Return `user_id` dan ciphertext saldo terbaru (Base64), dengan versi dan waktu update.",
+    responses=_ERROR_RESPONSES_WITH_NOT_FOUND,
+)
 def check_balance(user_id: str) -> dict[str, Any]:
-    """Return `user_id` and latest encrypted balance `balance_ct` (Base64)."""
+    """Return `user_id` dan ciphertext saldo terbaru `balance_ct` (Base64)."""
     cleaned_user_id = _require_non_blank(user_id, "user_id")
     conn = get_connection()
     try:
@@ -417,9 +495,19 @@ def check_balance(user_id: str) -> dict[str, Any]:
         "updated_at": row["updated_at"],
     }
 
-@app.post("/topup", response_model=TopupResponse, tags=["store"])
+@app.post(
+    "/topup",
+    response_model=TopupResponse,
+    tags=["store"],
+    summary="Topup saldo",
+    description=(
+        "Jumlahkan ciphertext nominal topup ke ciphertext saldo secara homomorfik, "
+        "lalu simpan saldo baru."
+    ),
+    responses=_ERROR_RESPONSES_WITH_NOT_FOUND,
+)
 def topup(payload: TopupRequest) -> dict[str, Any]:
-    """Menambahkan ciphertext nominal pengisian ke ciphertext saldo secara homomorfik."""
+    """Jumlahkan ciphertext nominal topup ke ciphertext saldo secara homomorfik, lalu simpan saldo baru."""
     user_id = _require_non_blank(payload.user_id, "user_id")
     amount_bytes = decode_base64_strict(payload.amount_ct, field_name="amount_ct")
 
@@ -450,7 +538,17 @@ def topup(payload: TopupRequest) -> dict[str, Any]:
         "eval_timing_ms": eval_res.timing_ms,
     }
 
-@app.post("/multiply", response_model=MultiplyResponse, tags=["crypto"])
+@app.post(
+    "/multiply",
+    response_model=MultiplyResponse,
+    tags=["crypto"],
+    summary="Perkalian dua ciphertext",
+    description=(
+        "Kalikan dua ciphertext milik akun aktif dan kembalikan hasilnya tanpa "
+        "mengubah saldo atau riwayat."
+    ),
+    responses=_ERROR_RESPONSES_WITH_NOT_FOUND,
+)
 def multiply(payload: MultiplyRequest) -> dict[str, Any]:
     """Multiply two ciphertexts for an active account without persisting the result."""
     user_id = _require_non_blank(payload.user_id, "user_id")
@@ -487,9 +585,19 @@ def multiply(payload: MultiplyRequest) -> dict[str, Any]:
         "eval_timing_ms": result.timing_ms,
     }
 
-@app.post("/transact", response_model=TransactResponse, tags=["store"])
+@app.post(
+    "/transact",
+    response_model=TransactResponse,
+    tags=["store"],
+    summary="Transaksi pembelian",
+    description=(
+        "Hitung tagihan `(p x q x (1 - d)) - k` pada ciphertext, kurangi saldo, dan "
+        "catat riwayat transaksi dalam satu transaksi database."
+    ),
+    responses=_ERROR_RESPONSES_WITH_NOT_FOUND,
+)
 def transact(payload: TransactRequest) -> dict[str, Any]:
-    """Hitung tagihan pada ciphertexts (Algoritma 1), kurangi saldo, dan catat riwayat atomik."""
+    """Hitung tagihan pada ciphertext (Algoritma 1), kurangi saldo, dan catat riwayat transaksi dalam satu transaksi database."""
     user_id = _require_non_blank(payload.user_id, "user_id")
     product_id = _require_non_blank(payload.product_id, "product_id")
     quantity_bytes = decode_base64_strict(payload.quantity_ct, field_name="quantity_ct")
@@ -590,9 +698,16 @@ def transact(payload: TransactRequest) -> dict[str, Any]:
         "eval_timing_ms": eval_res.timing_ms,
     }
 
-@app.get("/transactions/{user_id}", response_model=TransactionHistoryResponse, tags=["store"])
+@app.get(
+    "/transactions/{user_id}",
+    response_model=TransactionHistoryResponse,
+    tags=["store"],
+    summary="Riwayat transaksi",
+    description="Return daftar transaksi terenkripsi akun, terurut berdasarkan `user_seq`.",
+    responses=_ERROR_RESPONSES_WITH_NOT_FOUND,
+)
 def get_transact(user_id: str) -> dict[str, Any]:
-    """Return daftar riwayat transaksi (`tx_id`, `meta_ct`, `total_ct`) terurut `user_seq`."""
+    """Return daftar riwayat transaksi (`tx_id`, `meta_ct`, `total_ct`), terurut berdasarkan `user_seq`."""
     cleaned_user_id = _require_non_blank(user_id, "user_id")
     conn = get_connection()
     try:
@@ -627,9 +742,15 @@ def get_transact(user_id: str) -> dict[str, Any]:
         ],
     }
 
-@app.get("/catalog", response_model=list[CatalogProductOut], tags=["catalog"])
+@app.get(
+    "/catalog",
+    response_model=list[CatalogProductOut],
+    tags=["catalog"],
+    summary="Katalog produk",
+    description="Return daftar produk aktif dan kode diskon aktif dari seed katalog.",
+)
 def get_catalog() -> list[dict[str, Any]]:
-    """Return active catalog products with active discount codes (`seed.py` source of truth)."""
+    """Return daftar produk aktif dan kode diskon aktif dari seed katalog."""
     conn = get_connection()
     try:
         product_rows = conn.execute(
@@ -670,13 +791,23 @@ def get_catalog() -> list[dict[str, Any]]:
         for p in product_rows
     ]
 
-@app.get("/metrics/eval", tags=["metrics"])
+@app.get(
+    "/metrics/eval",
+    tags=["metrics"],
+    summary="Statistik latensi evaluasi",
+    description="Return statistik Add/Sub/Mult server-side: jumlah sampel, median, dan P95 nearest-rank.",
+)
 def get_eval_metrics() -> dict[str, Any]:
-    """Return server-side homomorphic Add/Sub/Mult timing statistics (median & nearest-rank P95)."""
+    """Return statistik Add/Sub/Mult server-side: jumlah sampel, median, dan P95 nearest-rank."""
     return EVAL_METRICS.summary()
 
-@app.post("/metrics/eval/reset", tags=["metrics"])
+@app.post(
+    "/metrics/eval/reset",
+    tags=["metrics"],
+    summary="Reset statistik latensi",
+    description="Reset evaluation timing samples sebelum menjalankan benchmark.",
+)
 def reset_eval_metrics() -> dict[str, str]:
-    """Reset in-memory server evaluation timing samples before a benchmark run."""
+    """Reset evaluation timing samples sebelum menjalankan benchmark."""
     EVAL_METRICS.reset()
     return {"status": "reset"}

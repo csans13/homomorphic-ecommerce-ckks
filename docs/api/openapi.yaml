@@ -1,345 +1,664 @@
 openapi: 3.1.0
 info:
-  title: CKKS Homomorphic Store Server API
+  title: CKKS Store Server
+  description: API toko e-commerce homomorfik dengan TenSEAL CKKS. Server hanya menerima
+    ciphertext, tidak menyimpan secret key.
   version: 0.1.0
-  description: >
-    HTTP REST API layanan toko daring berbasis skema CKKS (TenSEAL).
-    Seluruh nilai sensitif dipertukarkan sebagai Base64 ciphertext.
-servers:
-  - url: http://localhost:8000
-    description: Local Store Server
-tags:
-  - name: store
-    description: Activate, CheckBalance, Topup, Transact, GetTransact
-  - name: catalog
-    description: Katalog produk dan kode diskon
-  - name: crypto
-    description: Evaluasi perkalian ciphertext untuk eksperimen
-  - name: metrics
-    description: Statistik latensi evaluasi server
 paths:
-  /catalog:
-    get:
-      summary: Ambil katalog produk aktif dan daftar kode diskon aktif
-      tags: [catalog]
-      responses:
-        "200":
-          description: Daftar produk beserta kode diskon
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: "#/components/schemas/CatalogProduct"
   /activate:
     post:
-      summary: "Activate: registrasi/aktivasi akun, konteks publik CKKS, dan saldo awal terenkripsi"
-      tags: [store]
+      tags:
+      - store
+      summary: Aktivasi akun
+      description: 'Daftarkan/aktivasi ulang `user_id`: simpan konteks publik CKKS
+        dan saldo awal terenkripsi. Aktivasi ulang mereset saldo dan riwayat akun.'
+      operationId: activate_activate_post
       requestBody:
-        required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/ActivateRequest"
+              $ref: '#/components/schemas/ActivateRequest'
+        required: true
       responses:
-        "201":
-          description: Akun berhasil diaktifkan
+        '201':
+          description: Successful Response
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ActivateResponse"
-        "400":
-          $ref: "#/components/responses/BadRequest"
+                $ref: '#/components/schemas/ActivateResponse'
+        '400':
+          description: Payload, Base64, atau ciphertext tidak valid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /balance/{user_id}:
     get:
-      summary: "CheckBalance: ambil ciphertext saldo terkini akun"
-      tags: [store]
+      tags:
+      - store
+      summary: Cek saldo
+      description: Return `user_id` dan ciphertext saldo terbaru (Base64), dengan
+        versi dan waktu update.
+      operationId: check_balance_balance__user_id__get
       parameters:
-        - $ref: "#/components/parameters/UserId"
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: User Id
       responses:
-        "200":
-          description: Ciphertext saldo akun
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/BalanceResponse"
-        "404":
-          $ref: "#/components/responses/NotFound"
+                $ref: '#/components/schemas/BalanceResponse'
+        '400':
+          description: Payload, Base64, atau ciphertext tidak valid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Akun tidak ditemukan atau belum diaktifkan.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /topup:
     post:
-      summary: "Topup: penjumlahan homomorfik nominal pengisian ke saldo akun"
-      tags: [store]
+      tags:
+      - store
+      summary: Topup saldo
+      description: Jumlahkan ciphertext nominal topup ke ciphertext saldo secara homomorfik,
+        lalu simpan saldo baru.
+      operationId: topup_topup_post
       requestBody:
-        required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/TopupRequest"
+              $ref: '#/components/schemas/TopupRequest'
+        required: true
       responses:
-        "200":
-          description: Saldo terenkripsi setelah topup
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/TopupResponse"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "404":
-          $ref: "#/components/responses/NotFound"
+                $ref: '#/components/schemas/TopupResponse'
+        '400':
+          description: Payload, Base64, atau ciphertext tidak valid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Akun tidak ditemukan atau belum diaktifkan.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /multiply:
     post:
-      summary: "Perkalian bebas: kalikan dua ciphertext tanpa mengubah saldo atau riwayat"
-      description: >
-        Operasi eksperimen U07. Hasil tidak disimpan; response memuat level
-        (`coeff_modulus_size`) dan skala kedua operand dan hasil.
-      tags: [crypto]
+      tags:
+      - crypto
+      summary: Perkalian dua ciphertext
+      description: Kalikan dua ciphertext milik akun aktif dan kembalikan hasilnya
+        tanpa mengubah saldo atau riwayat.
+      operationId: multiply_multiply_post
       requestBody:
-        required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/MultiplyRequest"
+              $ref: '#/components/schemas/MultiplyRequest'
+        required: true
       responses:
-        "200":
-          description: Hasil perkalian ciphertext beserta informasi level dan skala
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/MultiplyResponse"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "404":
-          $ref: "#/components/responses/NotFound"
+                $ref: '#/components/schemas/MultiplyResponse'
+        '400':
+          description: Payload, Base64, atau ciphertext tidak valid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Akun tidak ditemukan atau belum diaktifkan.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /transact:
     post:
-      summary: "Transact: evaluasi tagihan CKKS, pembaruan saldo, dan pencatatan riwayat atomik"
-      tags: [store]
+      tags:
+      - store
+      summary: Transaksi pembelian
+      description: Hitung tagihan `(p x q x (1 - d)) - k` pada ciphertext, kurangi
+        saldo, dan catat riwayat transaksi dalam satu transaksi database.
+      operationId: transact_transact_post
       requestBody:
-        required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/TransactRequest"
+              $ref: '#/components/schemas/TransactRequest'
+        required: true
       responses:
-        "200":
-          description: Transaksi berhasil dievaluasi dan disimpan
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/TransactResponse"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "404":
-          $ref: "#/components/responses/NotFound"
+                $ref: '#/components/schemas/TransactResponse'
+        '400':
+          description: Payload, Base64, atau ciphertext tidak valid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Akun tidak ditemukan atau belum diaktifkan.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /transactions/{user_id}:
     get:
-      summary: "GetTransact: ambil riwayat transaksi terenkripsi milik akun"
-      tags: [store]
+      tags:
+      - store
+      summary: Riwayat transaksi
+      description: Return daftar transaksi terenkripsi akun, terurut berdasarkan `user_seq`.
+      operationId: get_transact_transactions__user_id__get
       parameters:
-        - $ref: "#/components/parameters/UserId"
+      - name: user_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: User Id
       responses:
-        "200":
-          description: Daftar riwayat transaksi
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/TransactionHistoryResponse"
-        "404":
-          $ref: "#/components/responses/NotFound"
+                $ref: '#/components/schemas/TransactionHistoryResponse'
+        '400':
+          description: Payload, Base64, atau ciphertext tidak valid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Akun tidak ditemukan atau belum diaktifkan.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /catalog:
+    get:
+      tags:
+      - catalog
+      summary: Katalog produk
+      description: Return daftar produk aktif dan kode diskon aktif dari seed katalog.
+      operationId: get_catalog_catalog_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/CatalogProductOut'
+                type: array
+                title: Response Get Catalog Catalog Get
   /metrics/eval:
     get:
-      summary: Statistik latensi evaluasi homomorfik server (median & P95)
-      tags: [metrics]
+      tags:
+      - metrics
+      summary: Statistik latensi evaluasi
+      description: 'Return statistik Add/Sub/Mult server-side: jumlah sampel, median,
+        dan P95 nearest-rank.'
+      operationId: get_eval_metrics_metrics_eval_get
       responses:
-        "200":
-          description: Ringkasan waktu evaluasi server dalam milidetik
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/EvalMetricsResponse"
+                additionalProperties: true
+                type: object
+                title: Response Get Eval Metrics Metrics Eval Get
   /metrics/eval/reset:
     post:
-      summary: Reset sampel latensi evaluasi sebelum benchmark
-      tags: [metrics]
+      tags:
+      - metrics
+      summary: Reset statistik latensi
+      description: Reset evaluation timing samples sebelum menjalankan benchmark.
+      operationId: reset_eval_metrics_metrics_eval_reset_post
       responses:
-        "200":
-          description: Sampel metrik berhasil direset
+        '200':
+          description: Successful Response
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/MetricsResetResponse"
+                additionalProperties:
+                  type: string
+                type: object
+                title: Response Reset Eval Metrics Metrics Eval Reset Post
 components:
-  responses:
-    BadRequest:
-      description: Payload atau ciphertext tidak valid
-      content:
-        application/json:
-          schema:
-            $ref: "#/components/schemas/ErrorResponse"
-    NotFound:
-      description: Akun belum diaktifkan
-      content:
-        application/json:
-          schema:
-            $ref: "#/components/schemas/ErrorResponse"
-  parameters:
-    UserId:
-      name: user_id
-      in: path
-      required: true
-      schema:
-        type: string
   schemas:
-    CiphertextInfo:
-      type: object
-      required: [slots, poly_modulus_degree, coeff_modulus_size, ciphertext_poly_size, scale]
+    ActivateRequest:
       properties:
-        slots: { type: integer }
-        poly_modulus_degree: { type: integer }
+        user_id:
+          type: string
+          title: User Id
+        username:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Username
+        profile:
+          type: string
+          title: Profile
+          default: A
+        poly_modulus_degree:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Poly Modulus Degree
+        coeff_mod_bit_sizes:
+          anyOf:
+          - items:
+              type: integer
+            type: array
+          - type: 'null'
+          title: Coeff Mod Bit Sizes
+        global_scale:
+          anyOf:
+          - type: integer
+          - type: number
+          - type: 'null'
+          title: Global Scale
+        public_context_b64:
+          type: string
+          title: Public Context B64
+        balance_ct:
+          type: string
+          title: Balance Ct
+      type: object
+      required:
+      - user_id
+      - public_context_b64
+      - balance_ct
+      title: ActivateRequest
+    ActivateResponse:
+      properties:
+        user_id:
+          type: string
+          title: User Id
+        status:
+          type: string
+          title: Status
+        profile:
+          type: string
+          title: Profile
+        balance_ct:
+          type: string
+          title: Balance Ct
+        activated_at:
+          type: string
+          title: Activated At
+      type: object
+      required:
+      - user_id
+      - status
+      - profile
+      - balance_ct
+      - activated_at
+      title: ActivateResponse
+    BalanceResponse:
+      properties:
+        user_id:
+          type: string
+          title: User Id
+        balance_ct:
+          type: string
+          title: Balance Ct
+        version:
+          type: integer
+          title: Version
+        updated_at:
+          type: string
+          title: Updated At
+      type: object
+      required:
+      - user_id
+      - balance_ct
+      - version
+      - updated_at
+      title: BalanceResponse
+    CatalogProductOut:
+      properties:
+        product_id:
+          type: string
+          title: Product Id
+        numeric_id:
+          type: integer
+          title: Numeric Id
+        name:
+          type: string
+          title: Name
+        unit_price:
+          type: integer
+          title: Unit Price
+        discount_codes:
+          items:
+            $ref: '#/components/schemas/DiscountCodeOut'
+          type: array
+          title: Discount Codes
+      type: object
+      required:
+      - product_id
+      - numeric_id
+      - name
+      - unit_price
+      - discount_codes
+      title: CatalogProductOut
+    CiphertextInfoResponse:
+      properties:
+        slots:
+          type: integer
+          title: Slots
+        poly_modulus_degree:
+          type: integer
+          title: Poly Modulus Degree
         coeff_modulus_size:
           type: integer
-          description: Jumlah prime tersisa pada modulus chain (level ciphertext)
-        ciphertext_poly_size: { type: integer }
-        scale: { type: number }
-    MultiplyRequest:
+          title: Coeff Modulus Size
+        ciphertext_poly_size:
+          type: integer
+          title: Ciphertext Poly Size
+        scale:
+          type: number
+          title: Scale
       type: object
-      required: [user_id, left_ct, right_ct]
+      required:
+      - slots
+      - poly_modulus_degree
+      - coeff_modulus_size
+      - ciphertext_poly_size
+      - scale
+      title: CiphertextInfoResponse
+    DiscountCodeOut:
       properties:
-        user_id: { type: string }
-        left_ct: { type: string, description: Ciphertext operand kiri (Base64) }
-        right_ct: { type: string, description: Ciphertext operand kanan (Base64) }
-    MultiplyResponse:
+        code:
+          type: string
+          title: Code
+        numeric_id:
+          type: integer
+          title: Numeric Id
+        percent:
+          type: number
+          title: Percent
+        amount:
+          type: integer
+          title: Amount
       type: object
-      required: [user_id, result_ct, left_info, right_info, result_info, eval_timing_ms]
+      required:
+      - code
+      - numeric_id
+      - percent
+      - amount
+      title: DiscountCodeOut
+    ErrorDetail:
       properties:
-        user_id: { type: string }
-        result_ct: { type: string }
-        left_info: { $ref: "#/components/schemas/CiphertextInfo" }
-        right_info: { $ref: "#/components/schemas/CiphertextInfo" }
-        result_info: { $ref: "#/components/schemas/CiphertextInfo" }
-        eval_timing_ms: { type: number }
-    EvalMetricsResponse:
+        code:
+          type: string
+          title: Code
+        message:
+          type: string
+          title: Message
       type: object
-      description: >
-        Ringkasan `ServerEvalMetrics.summary()`: metode persentil, clock, serta
-        sampel `topup` dan `transact` per operasi (count, min, median, P95, max).
-      additionalProperties: true
-    MetricsResetResponse:
-      type: object
-      required: [status]
-      properties:
-        status: { type: string, enum: [reset] }
-    DiscountItem:
-      type: object
-      required: [code, numeric_id, percent, amount]
-      properties:
-        code: { type: string }
-        numeric_id: { type: integer }
-        percent: { type: number }
-        amount: { type: integer }
-    CatalogProduct:
-      type: object
-      required: [product_id, numeric_id, name, unit_price, discount_codes]
-      properties:
-        product_id: { type: string }
-        numeric_id: { type: integer }
-        name: { type: string }
-        unit_price: { type: integer }
-        discount_codes:
-          type: array
-          items:
-            $ref: "#/components/schemas/DiscountItem"
-    ActivateRequest:
-      type: object
-      required: [user_id, public_context_b64, balance_ct]
-      properties:
-        user_id: { type: string }
-        username: { type: ["string", "null"] }
-        profile: { type: string, default: "A" }
-        poly_modulus_degree: { type: integer, default: 8192 }
-        coeff_mod_bit_sizes:
-          type: array
-          items: { type: integer }
-          default: [60, 40, 40, 60]
-        global_scale: { type: number, default: 1099511627776.0 }
-        public_context_b64: { type: string }
-        balance_ct: { type: string }
-    ActivateResponse:
-      type: object
-      required: [user_id, status, profile, balance_ct, activated_at]
-      properties:
-        user_id: { type: string }
-        status: { type: string }
-        profile: { type: string }
-        balance_ct: { type: string }
-        activated_at: { type: string }
-    BalanceResponse:
-      type: object
-      required: [user_id, balance_ct, version, updated_at]
-      properties:
-        user_id: { type: string }
-        balance_ct: { type: string }
-        version: { type: integer }
-        updated_at: { type: string }
-    TopupRequest:
-      type: object
-      required: [user_id, amount_ct]
-      properties:
-        user_id: { type: string }
-        amount_ct: { type: string }
-    TopupResponse:
-      type: object
-      required: [user_id, balance_ct, version, eval_timing_ms]
-      properties:
-        user_id: { type: string }
-        balance_ct: { type: string }
-        version: { type: integer }
-        eval_timing_ms: { type: object }
-    TransactRequest:
-      type: object
-      required: [user_id, product_id, quantity_ct, meta_ct]
-      properties:
-        user_id: { type: string }
-        product_id: { type: string }
-        discount_code: { type: ["string", "null"] }
-        quantity_ct: { type: string }
-        meta_ct: { type: string }
-    TransactResponse:
-      type: object
-      required: [tx_id, user_id, user_seq, total_ct, balance_ct, eval_timing_ms]
-      properties:
-        tx_id: { type: string }
-        user_id: { type: string }
-        user_seq: { type: integer }
-        total_ct: { type: string }
-        balance_ct: { type: string }
-        eval_timing_ms: { type: object }
-    TransactionHistoryItem:
-      type: object
-      required: [tx_id, user_seq, meta_ct, total_ct, created_at]
-      properties:
-        tx_id: { type: string }
-        user_seq: { type: integer }
-        meta_ct: { type: string }
-        total_ct: { type: string }
-        created_at: { type: string }
-    TransactionHistoryResponse:
-      type: object
-      required: [user_id, transactions]
-      properties:
-        user_id: { type: string }
-        transactions:
-          type: array
-          items:
-            $ref: "#/components/schemas/TransactionHistoryItem"
+      required:
+      - code
+      - message
+      title: ErrorDetail
     ErrorResponse:
-      type: object
-      required: [error, detail]
       properties:
         error:
+          $ref: '#/components/schemas/ErrorDetail'
+        detail:
+          type: string
+          title: Detail
+      type: object
+      required:
+      - error
+      - detail
+      title: ErrorResponse
+    HTTPValidationError:
+      properties:
+        detail:
+          items:
+            $ref: '#/components/schemas/ValidationError'
+          type: array
+          title: Detail
+      type: object
+      title: HTTPValidationError
+    MultiplyRequest:
+      properties:
+        user_id:
+          type: string
+          title: User Id
+        left_ct:
+          type: string
+          title: Left Ct
+        right_ct:
+          type: string
+          title: Right Ct
+      type: object
+      required:
+      - user_id
+      - left_ct
+      - right_ct
+      title: MultiplyRequest
+    MultiplyResponse:
+      properties:
+        user_id:
+          type: string
+          title: User Id
+        result_ct:
+          type: string
+          title: Result Ct
+        left_info:
+          $ref: '#/components/schemas/CiphertextInfoResponse'
+        right_info:
+          $ref: '#/components/schemas/CiphertextInfoResponse'
+        result_info:
+          $ref: '#/components/schemas/CiphertextInfoResponse'
+        eval_timing_ms:
+          type: number
+          title: Eval Timing Ms
+      type: object
+      required:
+      - user_id
+      - result_ct
+      - left_info
+      - right_info
+      - result_info
+      - eval_timing_ms
+      title: MultiplyResponse
+    TopupRequest:
+      properties:
+        user_id:
+          type: string
+          title: User Id
+        amount_ct:
+          type: string
+          title: Amount Ct
+      type: object
+      required:
+      - user_id
+      - amount_ct
+      title: TopupRequest
+    TopupResponse:
+      properties:
+        user_id:
+          type: string
+          title: User Id
+        balance_ct:
+          type: string
+          title: Balance Ct
+        version:
+          type: integer
+          title: Version
+        eval_timing_ms:
+          additionalProperties:
+            type: number
           type: object
-          required: [code, message]
-          properties:
-            code: { type: string }
-            message: { type: string }
-        detail: { type: string }
+          title: Eval Timing Ms
+      type: object
+      required:
+      - user_id
+      - balance_ct
+      - version
+      - eval_timing_ms
+      title: TopupResponse
+    TransactRequest:
+      properties:
+        user_id:
+          type: string
+          title: User Id
+        product_id:
+          type: string
+          title: Product Id
+        discount_code:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Discount Code
+        quantity_ct:
+          type: string
+          title: Quantity Ct
+        meta_ct:
+          type: string
+          title: Meta Ct
+      type: object
+      required:
+      - user_id
+      - product_id
+      - quantity_ct
+      - meta_ct
+      title: TransactRequest
+    TransactResponse:
+      properties:
+        tx_id:
+          type: string
+          title: Tx Id
+        user_id:
+          type: string
+          title: User Id
+        user_seq:
+          type: integer
+          title: User Seq
+        total_ct:
+          type: string
+          title: Total Ct
+        balance_ct:
+          type: string
+          title: Balance Ct
+        eval_timing_ms:
+          additionalProperties:
+            type: number
+          type: object
+          title: Eval Timing Ms
+      type: object
+      required:
+      - tx_id
+      - user_id
+      - user_seq
+      - total_ct
+      - balance_ct
+      - eval_timing_ms
+      title: TransactResponse
+    TransactionHistoryItem:
+      properties:
+        tx_id:
+          type: string
+          title: Tx Id
+        user_seq:
+          type: integer
+          title: User Seq
+        meta_ct:
+          type: string
+          title: Meta Ct
+        total_ct:
+          type: string
+          title: Total Ct
+        created_at:
+          type: string
+          title: Created At
+      type: object
+      required:
+      - tx_id
+      - user_seq
+      - meta_ct
+      - total_ct
+      - created_at
+      title: TransactionHistoryItem
+    TransactionHistoryResponse:
+      properties:
+        user_id:
+          type: string
+          title: User Id
+        transactions:
+          items:
+            $ref: '#/components/schemas/TransactionHistoryItem'
+          type: array
+          title: Transactions
+      type: object
+      required:
+      - user_id
+      - transactions
+      title: TransactionHistoryResponse
+    ValidationError:
+      properties:
+        loc:
+          items:
+            anyOf:
+            - type: string
+            - type: integer
+          type: array
+          title: Location
+        msg:
+          type: string
+          title: Message
+        type:
+          type: string
+          title: Error Type
+        input:
+          title: Input
+        ctx:
+          type: object
+          title: Context
+      type: object
+      required:
+      - loc
+      - msg
+      - type
+      title: ValidationError
+tags:
+- name: store
+  description: Akun, saldo, topup, dan transaksi toko.
+- name: crypto
+  description: Operasi ciphertext tanpa mengubah state toko.
+- name: catalog
+  description: Katalog produk dan kode diskon aktif.
+- name: metrics
+  description: Statistik latensi evaluasi homomorfik.
+servers:
+- url: http://localhost:8000
+  description: Local Store Server

@@ -11,7 +11,12 @@ REPO_ROOT = BACKEND_DIR.parent
 DOCS_DIR = REPO_ROOT / "docs" / "api"
 
 APPS = {
-    "client": (
+    "openapi.yaml": (
+        "app.server.main:app",
+        "http://localhost:8000",
+        "Local Store Server",
+    ),
+    "client.openapi.yaml": (
         "app.client.main:app",
         "http://localhost:8001",
         "Local Client Crypto Service",
@@ -19,7 +24,7 @@ APPS = {
 }
 
 # export OpenAPI schema dari aplikasi FastAPI ke file doc
-def export(spec_name: str, module_path: str, server_url: str, server_desc: str) -> Path:
+def export(filename: str, module_path: str, server_url: str, server_desc: str) -> Path:
     module_name, attr = module_path.split(":", 1)
     module = __import__(module_name, fromlist=[attr])
     app = getattr(module, attr)
@@ -27,7 +32,7 @@ def export(spec_name: str, module_path: str, server_url: str, server_desc: str) 
     schema = app.openapi()
     schema["servers"] = [{"url": server_url, "description": server_desc}]
 
-    out = DOCS_DIR / f"{spec_name}.openapi.yaml"
+    out = DOCS_DIR / filename
     out.write_text(
         yaml.safe_dump(schema, sort_keys=False, allow_unicode=True),
         encoding="utf-8",
@@ -37,8 +42,8 @@ def export(spec_name: str, module_path: str, server_url: str, server_desc: str) 
 
 def main() -> None:
     DOCS_DIR.mkdir(parents=True, exist_ok=True)
-    for name, (module_path, url, desc) in APPS.items():
-        export(name, module_path, url, desc)
+    for filename, (module_path, url, desc) in APPS.items():
+        export(filename, module_path, url, desc)
 
 
 if __name__ == "__main__":

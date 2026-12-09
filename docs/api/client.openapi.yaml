@@ -1,14 +1,17 @@
 openapi: 3.1.0
 info:
   title: CKKS Store Client
-  description: Client-side key management, encryption, and decryption for CKKS.
+  description: 'Layanan kriptografi sisi client: pembuatan kunci, enkripsi, dan dekripsi
+    CKKS. Secret key hanya disimpan di proses ini.'
   version: 0.1.0
 paths:
   /keys/generate:
     post:
       tags:
       - keys
-      summary: Generate Keys
+      summary: Generate kunci CKKS
+      description: Buat konteks CKKS baru untuk `user_id` (opsional) dan simpan secret
+        key di slot tersebut.
       operationId: generate_keys_keys_generate_post
       requestBody:
         content:
@@ -33,7 +36,9 @@ paths:
     post:
       tags:
       - keys
-      summary: Start Key Generation Job
+      summary: Mulai job generate kunci
+      description: Jalankan pembuatan kunci di proses terpisah agar API tetap responsif,
+        lalu cek status secara berkala lewat `GET /keys/generate/jobs/{job_id}`.
       operationId: start_key_generation_job_keys_generate_jobs_post
       requestBody:
         content:
@@ -58,7 +63,9 @@ paths:
     get:
       tags:
       - keys
-      summary: Get Key Generation Job
+      summary: Cek status job generate kunci
+      description: Ambil status, tahap, dan hasil job pembuatan kunci berdasarkan
+        `job_id`.
       operationId: get_key_generation_job_keys_generate_jobs__job_id__get
       parameters:
       - name: job_id
@@ -85,7 +92,9 @@ paths:
     get:
       tags:
       - keys
-      summary: Get Public Keys
+      summary: Konteks publik
+      description: Ambil konteks publik (tanpa secret key) untuk slot `user_id` yang
+        aktif.
       operationId: get_public_keys_keys_public_get
       parameters:
       - name: user_id
@@ -113,8 +122,9 @@ paths:
     get:
       tags:
       - keys
-      summary: List Key Slots
-      description: Users whose secret context this client service currently stores.
+      summary: Daftar slot kunci
+      description: Daftar `user_id` yang konteks rahasianya sedang disimpan oleh client
+        service ini.
       operationId: list_key_slots_keys_list_get
       responses:
         '200':
@@ -130,9 +140,9 @@ paths:
     post:
       tags:
       - keys
-      summary: Export Keys
-      description: Export the full context (including the secret key) for backup or
-        transfer.
+      summary: Export secret bundle
+      description: Download konteks lengkap, termasuk secret key (untuk backup atau
+        pindah perangkat).
       operationId: export_keys_keys_export_post
       requestBody:
         content:
@@ -157,8 +167,8 @@ paths:
     post:
       tags:
       - keys
-      summary: Import Keys
-      description: Replace the secret context of a user slot with an exported one.
+      summary: Import secret bundle
+      description: Ganti konteks rahasia slot `user_id` dengan bundle hasil export.
       operationId: import_keys_keys_import_post
       requestBody:
         content:
@@ -183,7 +193,9 @@ paths:
     post:
       tags:
       - crypto
-      summary: Encrypt Transaction Data
+      summary: Enkripsi nilai
+      description: Enkripsi daftar angka menjadi satu ciphertext CKKS (Base64) memakai
+        slot `user_id`.
       operationId: encrypt_transaction_data_encrypt_post
       requestBody:
         content:
@@ -208,7 +220,9 @@ paths:
     post:
       tags:
       - crypto
-      summary: Decrypt Transaction Result
+      summary: Dekripsi ciphertext
+      description: Dekripsi ciphertext CKKS menjadi daftar angka dengan secret key
+        slot `user_id`.
       operationId: decrypt_transaction_result_decrypt_post
       requestBody:
         content:
@@ -512,6 +526,11 @@ components:
       - msg
       - type
       title: ValidationError
+tags:
+- name: keys
+  description: Pembuatan, ekspor, impor, dan daftar slot kunci.
+- name: crypto
+  description: Enkripsi dan dekripsi nilai CKKS.
 servers:
 - url: http://localhost:8001
   description: Local Client Crypto Service

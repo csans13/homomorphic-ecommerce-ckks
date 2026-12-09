@@ -32,7 +32,14 @@ def _build_cors_origins() -> list[str]:
 app = FastAPI(
     title="CKKS Store Client",
     version="0.1.0",
-    description="Client-side key management, encryption, and decryption for CKKS.",
+    description=(
+        "Layanan kriptografi sisi client: pembuatan kunci, enkripsi, dan dekripsi CKKS. "
+        "Secret key hanya disimpan di proses ini."
+    ),
+    openapi_tags=[
+        {"name": "keys", "description": "Pembuatan, ekspor, impor, dan daftar slot kunci."},
+        {"name": "crypto", "description": "Enkripsi dan dekripsi nilai CKKS."},
+    ],
 )
 
 app.add_middleware(
@@ -386,7 +393,13 @@ def load_crypto_engine(user_id: str | None = None) -> CKKSCryptoEngine:
     return engine
 
 
-@app.post("/keys/generate", response_model=PublicKeyBundle, tags=["keys"])
+@app.post(
+    "/keys/generate",
+    response_model=PublicKeyBundle,
+    tags=["keys"],
+    summary="Generate kunci CKKS",
+    description="Buat konteks CKKS baru untuk `user_id` (opsional) dan simpan secret key di slot tersebut.",
+)
 def generate_keys(config: KeyGenConfig = KeyGenConfig()) -> PublicKeyBundle:
     try:
         profile, fallback_profile = _resolve_keygen_profiles(config)
@@ -404,6 +417,11 @@ def generate_keys(config: KeyGenConfig = KeyGenConfig()) -> PublicKeyBundle:
     response_model=KeyGenerationJob,
     status_code=202,
     tags=["keys"],
+    summary="Mulai job generate kunci",
+    description=(
+        "Jalankan pembuatan kunci di proses terpisah agar API tetap responsif, "
+        "lalu cek status secara berkala lewat `GET /keys/generate/jobs/{job_id}`."
+    ),
 )
 def start_key_generation_job(config: KeyGenConfig) -> KeyGenerationJob:
     profile, fallback_profile = _resolve_keygen_profiles(config)
@@ -455,6 +473,8 @@ def start_key_generation_job(config: KeyGenConfig) -> KeyGenerationJob:
     "/keys/generate/jobs/{job_id}",
     response_model=KeyGenerationJob,
     tags=["keys"],
+    summary="Cek status job generate kunci",
+    description="Ambil status, tahap, dan hasil job pembuatan kunci berdasarkan `job_id`.",
 )
 def get_key_generation_job(job_id: UUID) -> KeyGenerationJob:
     normalized_id = str(job_id)
@@ -500,11 +520,23 @@ def get_key_generation_job(job_id: UUID) -> KeyGenerationJob:
 
     return KeyGenerationJob.model_validate(payload)
 
-@app.get("/keys/public", response_model=PublicKeyBundle, tags=["keys"])
+@app.get(
+    "/keys/public",
+    response_model=PublicKeyBundle,
+    tags=["keys"],
+    summary="Konteks publik",
+    description="Ambil konteks publik (tanpa secret key) untuk slot `user_id` yang aktif.",
+)
 def get_public_keys(user_id: str | None = None) -> PublicKeyBundle:
     return _serialize_public_context(load_crypto_engine(user_id))
 
-@app.get("/keys/list", response_model=list[KeySlotInfo], tags=["keys"])
+@app.get(
+    "/keys/list",
+    response_model=list[KeySlotInfo],
+    tags=["keys"],
+    summary="Daftar slot kunci",
+    description="Daftar `user_id` yang konteks rahasianya sedang disimpan oleh client service ini.",
+)
 def list_key_slots() -> list[KeySlotInfo]:
     """Users whose secret context this client service currently stores."""
     return _list_key_slots()
@@ -520,7 +552,13 @@ def _secret_context_bytes(engine: CKKSCryptoEngine) -> bytes:
         save_galois_keys=profile.allow_galois_keys,
     )
 
-@app.post("/keys/export", response_model=ExportResponse, tags=["keys"])
+@app.post(
+    "/keys/export",
+    response_model=ExportResponse,
+    tags=["keys"],
+    summary="Export secret bundle",
+    description="Download konteks lengkap, termasuk secret key (untuk backup atau pindah perangkat).",
+)
 def export_keys(payload: ExportRequest = ExportRequest()) -> ExportResponse:
     """Export the full context (including the secret key) for backup or transfer."""
     engine = load_crypto_engine(payload.user_id)
@@ -548,7 +586,13 @@ def _infer_profile(context: ts.Context) -> CKKSProfileConfig:
         detail=f"Imported context poly_modulus_degree {degree} matches no CKKS profile.",
     )
 
-@app.post("/keys/import", response_model=PublicKeyBundle, tags=["keys"])
+@app.post(
+    "/keys/import",
+    response_model=PublicKeyBundle,
+    tags=["keys"],
+    summary="Import secret bundle",
+    description="Ganti konteks rahasia slot `user_id` dengan bundle hasil export.",
+)
 def import_keys(payload: ImportRequest) -> PublicKeyBundle:
     """Replace the secret context of a user slot with an exported one."""
     if not payload.secret_context_b64.strip():
@@ -593,7 +637,13 @@ def import_keys(payload: ImportRequest) -> PublicKeyBundle:
         ) from exc
 
 
-@app.post("/encrypt", response_model=EncryptResponse, tags=["crypto"])
+@app.post(
+    "/encrypt",
+    response_model=EncryptResponse,
+    tags=["crypto"],
+    summary="Enkripsi nilai",
+    description="Enkripsi daftar angka menjadi satu ciphertext CKKS (Base64) memakai slot `user_id`.",
+)
 def encrypt_transaction_data(payload: EncryptRequest) -> EncryptResponse:
     if not settings.enable_encrypted_totals:
         raise HTTPException(
@@ -614,7 +664,13 @@ def encrypt_transaction_data(payload: EncryptRequest) -> EncryptResponse:
         raise HTTPException(status_code=500, detail=f"Enkripsi gagal: {exc}") from exc
 
 
-@app.post("/decrypt", response_model=DecryptResponse, tags=["crypto"])
+@app.post(
+    "/decrypt",
+    response_model=DecryptResponse,
+    tags=["crypto"],
+    summary="Dekripsi ciphertext",
+    description="Dekripsi ciphertext CKKS menjadi daftar angka dengan secret key slot `user_id`.",
+)
 def decrypt_transaction_result(payload: DecryptRequest) -> DecryptResponse:
     if not settings.enable_encrypted_totals:
         raise HTTPException(
