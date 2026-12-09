@@ -19,7 +19,6 @@ from app.server.evaluate import (
 from app.server.main import app as server_app
 from scripts.seed import seed_catalog
 
-
 # Helper client untuk test, simpan ts.Context private (tidak dikirim ke server)
 class ClientCKKSHelper:
     def __init__(
@@ -76,7 +75,6 @@ class ClientCKKSHelper:
     def decrypt_scalar_b64(self, ct_b64: str) -> float:
         return self.decrypt_vector_b64(ct_b64)[0]
 
-
 @pytest.fixture(scope="module")
 def keypair_alice() -> ClientCKKSHelper:
     return ClientCKKSHelper(
@@ -85,7 +83,6 @@ def keypair_alice() -> ClientCKKSHelper:
         global_scale=float(2**40),
     )
 
-
 @pytest.fixture(scope="module")
 def keypair_bob() -> ClientCKKSHelper:
     return ClientCKKSHelper(
@@ -93,7 +90,6 @@ def keypair_bob() -> ClientCKKSHelper:
         coeff_mod_bit_sizes=[60, 40, 40, 60],
         global_scale=float(2**40),
     )
-
 
 @pytest.fixture()
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
@@ -104,7 +100,6 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     EVAL_METRICS.reset()
     with TestClient(server_app) as tc:
         yield tc
-
 
 def _activate_account(
     client: TestClient,
@@ -128,7 +123,6 @@ def _activate_account(
     assert resp.status_code == 201, resp.text
     return resp.json()
 
-
 # Topup sukses: enkripsi nominal di sisi client, kirim ciphertext, dan kembalikan response JSON.
 def _topup(
     client: TestClient,
@@ -142,7 +136,6 @@ def _topup(
     )
     assert resp.status_code == 200, resp.text
     return resp.json()
-
 
 # Transact sukses: enkripsi quantity dan metadata, kirim payload, lalu kembalikan response JSON.
 def _buy(
@@ -170,7 +163,6 @@ def _buy(
     )
     assert resp.status_code == 200, resp.text
     return resp.json()
-
 
 # U02: restart client dan server, impor key lama, lalu pastikan balance dan
 # history lama masih bisa didekripsi.
@@ -278,7 +270,6 @@ def test_u02_restart_client_and_server_preserve_balance_and_history(
             assert round(meta[1]) == 2
             assert round(meta[2]) == 1
 
-
 # U03: dua akun dengan key berbeda tetap terisolasi; key akun lain tidak bisa
 # memulihkan nilai ciphertext akun pertama.
 def test_u03_multi_user_isolation(
@@ -324,7 +315,6 @@ def test_u03_multi_user_isolation(
     assert alice_hist[0]["tx_id"] == alice_tx["tx_id"]
     assert bob_hist[0]["tx_id"] == bob_tx["tx_id"]
 
-
 # U04: topup berulang dengan nominal integer dan desimal harus sama dengan
 # penjumlahan acuan.
 def test_u04_repeated_topup_integer_and_decimal(
@@ -342,7 +332,6 @@ def test_u04_repeated_topup_integer_and_decimal(
 
     balance = client.get("/balance/alice").json()["balance_ct"]
     assert abs(keypair_alice.decrypt_scalar_b64(balance) - 126_235.0) < 0.01
-
 
 # U05: diskon persentase, potongan tetap, dan kombinasinya; cek bill, balance,
 # dan seluruh history.
@@ -390,7 +379,6 @@ def test_u05_discount_percent_fixed_and_combined_with_history(
         assert round(meta[1]) == quantity
         assert round(meta[2]) == numeric_id
 
-
 # U06: bill melebihi balance tetap diproses; client mendekripsi balance negatif.
 def test_u06_insufficient_balance_deducts_into_negative(
     client: TestClient,
@@ -410,7 +398,6 @@ def test_u06_insufficient_balance_deducts_into_negative(
     history = client.get("/transactions/alice").json()["transactions"]
     assert len(history) == 1
     assert abs(keypair_alice.decrypt_scalar_b64(history[0]["total_ct"]) - 25_000.0) < 1.0
-
 
 # U07: kalikan berulang sampai modulus chain profil B habis; catat level dan
 # scale tiap tahap tanpa bootstrapping.
@@ -450,7 +437,6 @@ def test_u07_multiplication_depth_limit_without_bootstrapping() -> None:
     assert all(abs(stage["scale"] - profile.global_scale) < 1.0 for stage in stages)
     assert abs(stages[0]["decrypted"] - 1.5**2) < 1e-2
     assert abs(stages[2]["decrypted"] - 1.5**8) < 1.0
-
 
 # U08 (bagian A): JSON/tipe data salah, Base64 invalid, dan blob rusak
 # mengembalikan HTTP 400 tanpa mengubah database.
@@ -547,7 +533,6 @@ def test_u08_invalid_payloads_and_corrupt_ciphertexts_preserve_db(
     assert after_balance == baseline_balance
     assert after_history == baseline_history
 
-
 # U08 (bagian B): ciphertext valid yang diubah membuktikan CKKS malleable dan
 # lolos pengecekan format.
 def test_u08_malleable_valid_ciphertext_perturbation_separate(
@@ -593,7 +578,6 @@ def test_u08_malleable_valid_ciphertext_perturbation_separate(
     )
     assert resp_bitflip.status_code in (200, 400)
 
-
 # U09: evaluasi memakai public context pasangan key lain menghasilkan nilai
 # yang tidak bisa didekripsi benar oleh Alice.
 def test_u09_foreign_relinearization_key_breaks_decryption(
@@ -627,7 +611,6 @@ def test_u09_foreign_relinearization_key_breaks_decryption(
 
     assert abs(decrypted_total - 22_000.0) > 1_000.0
     assert abs(decrypted_balance - 78_000.0) > 1_000.0
-
 
 # U10: CheckBalance, Topup, Transact, dan GetTransact untuk user yang belum
 # aktif mengembalikan HTTP 404.
@@ -665,7 +648,6 @@ def test_u10_unactivated_account_returns_404(
     r_hist = client.get("/transactions/unactivated_user")
     assert r_hist.status_code == 404
     assert r_hist.json()["error"]["code"] == "USER_NOT_FOUND"
-
 
 # Skenario acuan spek halaman 21: topup 100000, transaksi 12500 x 2 dengan
 # diskon 10% + 500, lalu cek metrik evaluasi.
@@ -715,7 +697,6 @@ def test_reference_transaction_and_eval_metrics(
     assert metrics["transact"]["sub_fixed_discount_ms"]["count"] == 1
     assert metrics["transact"]["sub_balance_ms"]["count"] == 1
     assert nearest_rank_percentile(list(range(1, 31)), 0.95) == 29
-
 
 # Alur end-to-end GUI (termasuk U01): keygen client, activate, topup,
 # transact, dan history lewat app.client.main dan app.server.main.
@@ -823,7 +804,6 @@ def test_e2e_client_service_and_store_server_gui_flow(
         )
         assert react_resp.status_code == 201
         assert client.get("/transactions/user-1").json()["transactions"] == []
-
 
 # Endpoint /multiply untuk U07: hasil ciphertext dikembalikan tanpa mengubah
 # balance atau history.
