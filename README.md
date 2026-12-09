@@ -102,6 +102,8 @@ URL backend untuk frontend dapat diubah lewat `VITE_SERVER_URL` dan `VITE_CLIENT
 
 OpenAPI contract ada di [`docs/api/openapi.yaml`](docs/api/openapi.yaml) (server) dan [`docs/api/client.openapi.yaml`](docs/api/client.openapi.yaml) (client service). Halaman hosting [`docs/index.html`](docs/index.html) dan [`docs/client.html`](docs/client.html) memuat Swagger UI dari CDN.
 
+Halaman `docs/` di-deploy oleh [`deploy-pages.yml`](.github/workflows/deploy-pages.yml) setiap ada push ke `main` yang mengubah folder `docs/`.
+
 ## Pengujian
 
 ```bash
